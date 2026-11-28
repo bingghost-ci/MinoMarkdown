@@ -18,6 +18,7 @@ mod text_encoding;
 mod positions;
 mod context_menu;
 mod pdf_export;
+mod default_app;
 
 use tauri::{Emitter, Manager};
 use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};
@@ -308,6 +309,8 @@ pub fn run() {
             windows::take_window_transfer,
             windows::close_workspace_window,
             system_fonts::list_system_fonts,
+            default_app::markdown_default_app,
+            default_app::make_default_markdown_app,
             ai::ai_get_config,
             ai::ai_set_config,
             ai::ai_set_key,

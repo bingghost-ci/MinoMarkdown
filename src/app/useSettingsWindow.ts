@@ -7,7 +7,7 @@ import { translate } from './i18n'
 import { whenStyled } from './whenStyled'
 import { activeStyle, documentTypography, pickedStyle } from './readingSettings'
 import { settingsPatch } from './settingsSync'
-import { followSavedSettings, paintWindow, saveSettingsLater, tauriAiTransport, useSystemDark, writeTypography } from './settingsEffects'
+import { followSavedSettings, paintWindow, saveSettingsLater, tauriAiTransport, useDefaultMarkdownApp, useSystemDark, writeTypography } from './settingsEffects'
 import { defaultSettings, type Settings, type SettingsHost, type SettingsTab } from './useDocumentWorkspace'
 
 /** The label of the settings window; `windows.rs` creates it under this name. */
@@ -89,6 +89,7 @@ export function useSettingsWindow(): SettingsHost {
   }
   const pickStyle = (picked: ReadingStyle) => updateSettings((current) => ({ ...pickedStyle(picked, current, systemDark) }))
 
+  const defaultApp = useDefaultMarkdownApp(true)
   const transport = useMemo(tauriAiTransport, [])
   // Only the configuration half of the assistant is used here; there is no document to ask about.
   const ai = useAiAssistant({
@@ -98,7 +99,7 @@ export function useSettingsWindow(): SettingsHost {
   })
 
   return {
-    ai, loadSystemFonts, pickStyle, settings, settingsTab, setSettingsTab, style, systemFonts, t, updateSettings,
+    ai, defaultApp, loadSystemFonts, pickStyle, settings, settingsTab, setSettingsTab, style, systemFonts, t, updateSettings,
     settingsOpen: true,
     setSettingsOpen: (open) => { if (!open) void invoke('close_settings_window').catch(() => undefined) },
   }

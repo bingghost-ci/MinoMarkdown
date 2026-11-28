@@ -1,6 +1,14 @@
 export type Language = 'zh-CN' | 'en-US'
 
 const english: Record<string, string> = {
+  "默认打开 Markdown 文件": "Open Markdown Files by Default",
+  "设为默认应用": "Make Default",
+  "已是默认应用": "Default app",
+  "双击 .md 和 .markdown 文件会用 Mino 打开": "Double-clicking .md and .markdown files opens them in Mino",
+  "让 Finder 双击 .md 和 .markdown 文件时用 Mino 打开": "Have the Finder open .md and .markdown files in Mino",
+  "现在用这个应用打开：": "Currently opened with: ",
+  "开发版本不能设为默认应用，请在安装到“应用程序”的 Mino 里设置": "A development build can't be the default app; set this in the Mino installed in Applications",
+  "macOS 没有接受这次设置；也可以在 Finder 里选中一个 .md 文件，用“显示简介”的“打开方式”修改": "macOS did not accept the change. You can also select a .md file in the Finder and change “Open with” in Get Info",
   "代码": "Code",
   "代码配色": "Code Colors",
   "每种记号的颜色自己选；白天和夜间的风格各记一套": "Choose the color of every kind of token; day and night styles each keep their own set",

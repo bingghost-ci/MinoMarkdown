@@ -266,6 +266,23 @@ function useDialogDrag(open: boolean) {
   return { dialog, moved, onPointerDown, reset }
 }
 
+/** Makes Mino the app the Finder opens `.md` and `.markdown` files with; macOS keeps the choice, not the settings. */
+function DefaultAppRow({ workspace: w }: { workspace: SettingsHost }) {
+  const { defaultApp, t } = w
+  const { state, busy, error, check, claim } = defaultApp
+  useEffect(check, [])
+  const note = error === 'NOT_BUNDLED' ? t('开发版本不能设为默认应用，请在安装到“应用程序”的 Mino 里设置')
+    : error ? t('macOS 没有接受这次设置；也可以在 Finder 里选中一个 .md 文件，用“显示简介”的“打开方式”修改')
+    : state?.isDefault ? t('双击 .md 和 .markdown 文件会用 Mino 打开')
+    : state?.current ? `${t('现在用这个应用打开：')}${state.current}`
+    : t('让 Finder 双击 .md 和 .markdown 文件时用 Mino 打开')
+  return <Row title={t('默认打开 Markdown 文件')} note={note}>
+    <span className="settings-key">{state?.isDefault
+      ? <small className="settings-key-status" data-saved="true">{t('已是默认应用')}</small>
+      : <button type="button" disabled={busy || state === null} onClick={claim}>{t('设为默认应用')}</button>}</span>
+  </Row>
+}
+
 /**
  * The settings pages. Over a document they are a dialog; with `windowed` they fill the settings window (T113),
  * which has the system's title bar and close button, so the dialog's own title and backdrop are left out.
@@ -349,6 +366,7 @@ export function SettingsDialog({ workspace: w, windowed = false, documentKind }:
         </>}
         {settingsTab === 'ai' && <AiSettings workspace={w} />}
         {settingsTab === 'workspace' && <>
+          <DefaultAppRow workspace={w} />
           <Row title={t('自动保存')} note={t('定时把已有文件的修改写回磁盘，新建文档仍需手动保存')}><div className="settings-segmented"><button type="button" aria-pressed={!settings.autoSave} onClick={() => update({ autoSave: false })}>{t('不自动保存')}</button>{[15, 30, 60, 120, 300].map((seconds) => <button key={seconds} type="button" aria-pressed={settings.autoSave && settings.autoSaveSeconds === seconds} onClick={() => update({ autoSave: true, autoSaveSeconds: seconds })}>{seconds < 60 ? `${seconds} ${t('秒')}` : `${seconds / 60} ${t('分钟')}`}</button>)}</div></Row>
           <ToggleRow title={t('恢复上次打开的文档')} note={t('启动时重新打开主窗口上次的标签；未保存的新文档仍从恢复草稿找回')} checked={settings.restoreSession} onChange={(checked) => update({ restoreSession: checked })} />
           <ToggleRow title={t('显示文件栏')} note={t('在左侧显示文件夹目录')} checked={settings.showSidebar} onChange={(checked) => update({ showSidebar: checked })} />

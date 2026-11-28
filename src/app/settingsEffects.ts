@@ -69,3 +69,22 @@ export function paintWindow(dark: boolean, background: string): void {
   void current.setTheme(dark ? 'dark' : 'light').catch(() => undefined)
   void current.setBackgroundColor(background).catch(() => undefined)
 }
+
+/** Whether Mino opens Markdown files from the Finder, and `current`, the app that does when it is not Mino. */
+export type DefaultAppState = { isDefault: boolean; current: string | null }
+export type DefaultMarkdownApp = { state: DefaultAppState | null; busy: boolean; error: string | null; check: () => void; claim: () => void }
+
+/** The "default app for Markdown" row of the workspace page; outside the app (`desktop` false) it stays unknown. */
+export function useDefaultMarkdownApp(desktop: boolean): DefaultMarkdownApp {
+  const [state, setState] = useState<DefaultAppState | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const check = () => { if (desktop) void invoke<DefaultAppState>('markdown_default_app').then(setState, () => setState(null)) }
+  const claim = () => {
+    if (!desktop || busy) return
+    setBusy(true)
+    setError(null)
+    invoke<DefaultAppState>('make_default_markdown_app').then(setState, (reason) => { setError(String(reason)); check() }).finally(() => setBusy(false))
+  }
+  return { state, busy, error, check, claim }
+}

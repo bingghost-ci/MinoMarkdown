@@ -798,6 +798,18 @@ G01–G29 分别对应 T01–T29，每项命令可独立复制到支持 Goals �
 /goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T137 自己添加的 AI 服务商」实现多服务商与 Anthropic 协议。先读 CLAUDE.md、doc/01-产品方案.md §3.32、doc/02-技术设计.md §43、doc/05-验收与发布.md §8X 和 doc/06-开发进度.md，并遵守本文件的通用约束。测试只用本机模拟服务，不写入任何真实密钥，不发出真实请求。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、cargo clippy --lib --tests --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果写入进度表；实机项未执行记 PENDING，不虚报通过。
 ```
 
+## G138 设为 Markdown 的默认应用
+
+2026-11-29 用户提出“我们的 app 应该加上一个功能，设置为所有的 Markdown 的默认打开app，你应该在我们App 的设置里面加上这个设置选项”。对应 T138，完成条件见[开发计划](03-开发计划.md)，状态见[进度表](06-开发进度.md)。
+
+| Goal | 对应任务 | 依赖 | 目标 |
+| --- | --- | --- | --- |
+| G138 | T138 | T113 | 设置的“工作区”页可把 Mino 设为 `.md`、`.markdown` 的默认打开应用 |
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T138 设为 Markdown 的默认应用」实现设置项。先读 CLAUDE.md、doc/01-产品方案.md §3.33、doc/02-技术设计.md §44、doc/05-验收与发布.md §8Y 和 doc/06-开发进度.md，并遵守本文件的通用约束。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果写入进度表；实机项未执行记 PENDING，不虚报通过。
+```
+
 ## 连续开发总 Goal（逐项读取列表）
 
 此命令只负责开发阶段。每轮读取 G01–G29 的当前任务，依据代码依赖推进；已实现的任务先复核，不重复开发。最终原生验收层级与 Gate 留待集中测试，不能虚报 PASS。单项命令和本总 Goal 共用进度表，不创建嵌套 Goal。
