@@ -4,7 +4,7 @@ import { callCommand, getMarkdown, insert } from '@milkdown/kit/utils'
 import { commandsCtx, editorViewCtx, inputRulesCtx, nodeViewCtx, prosePluginsCtx, remarkStringifyOptionsCtx } from '@milkdown/kit/core'
 import { closeHistory, undoDepth, redoDepth } from '@milkdown/kit/prose/history'
 import { toggleStrongCommand, toggleEmphasisCommand, toggleInlineCodeCommand, wrapInHeadingCommand, turnIntoTextCommand, wrapInBulletListCommand, wrapInOrderedListCommand, wrapInBlockquoteCommand, insertHrCommand, createCodeBlockCommand, clearTextInCurrentBlockCommand, wrapInBlockTypeCommand, listItemSchema, sinkListItemCommand, liftListItemCommand } from '@milkdown/kit/preset/commonmark'
-import { toggleStrikethroughCommand } from '@milkdown/kit/preset/gfm'
+import { remarkGFMPlugin, toggleStrikethroughCommand } from '@milkdown/kit/preset/gfm'
 import { undoCommand, redoCommand } from '@milkdown/kit/plugin/history'
 import { TextSelection, NodeSelection, type Command, type EditorState, type Transaction } from '@milkdown/kit/prose/state'
 import { keymap as proseKeymap } from '@milkdown/kit/prose/keymap'
@@ -25,6 +25,8 @@ import { numericColumnsPlugin } from './numericColumns'
 import { alertsPlugin } from './alerts'
 import { focusPlugin } from './focus'
 import { CREPE_INLINE_MATH_RULE, STRICT_INLINE_MATH_RULE } from '../../core/markdown/math'
+import { GFM_OPTIONS } from '../../core/markdown/gfm'
+import { MILKDOWN_STRIKE_MARKER, STRICT_STRIKE_RULE } from './tildes'
 import { isAssetUrl, relativeFromAssetUrl } from './assetUrl'
 import { findKey, findPlugin, setFind } from './find'
 import { replacementFor, type FindOptions } from './findText'
@@ -122,6 +124,7 @@ export class EditorAdapter {
       },
     })
     this.crepe.editor.use(remarkDemoteCurrencyPlugin).config((ctx) => {
+      ctx.set(remarkGFMPlugin.options.key, GFM_OPTIONS)
       ctx.update(prosePluginsCtx, (plugins) => plugins.concat(findPlugin, numericColumnsPlugin, alertsPlugin, focusPlugin, proseKeymap({ 'Alt-ArrowUp': moveBlock(-1), 'Alt-ArrowDown': moveBlock(1), 'Mod-Shift-d': duplicateBlock })))
       ctx.update(linkSchema.key, withLiteralLinks)
       // Raw HTML that is only layout around images (`<p align="center"><img …></p>`) is drawn as those images; the
@@ -182,7 +185,11 @@ export class EditorAdapter {
     await this.crepe.create()
     // Crepe's rule turns typed prices such as "$5 and $" into a formula.
     this.crepe.editor.action((ctx) => {
-      for (const rule of ctx.get(inputRulesCtx) as unknown as { match: RegExp }[]) if (rule.match.source === CREPE_INLINE_MATH_RULE) rule.match = STRICT_INLINE_MATH_RULE
+      for (const rule of ctx.get(inputRulesCtx) as unknown as { match: RegExp }[]) {
+        if (rule.match.source === CREPE_INLINE_MATH_RULE) rule.match = STRICT_INLINE_MATH_RULE
+        // Milkdown's rule also strikes `~x~`, which Mino reads as text: typing `1~2万亿，到 3~` struck the range.
+        else if (rule.match.source.includes(MILKDOWN_STRIKE_MARKER)) rule.match = STRICT_STRIKE_RULE
+      }
     })
     for (const [type, handler] of this.rootListeners()) this.root.addEventListener(type, handler, true)
     this.crepe.editor.action((ctx) => { this.loadedDoc = ctx.get(editorViewCtx).state.doc })

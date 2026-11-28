@@ -2,6 +2,7 @@ import type { Root } from 'mdast'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import rehypeStringify from 'rehype-stringify'
 import remarkGfm from 'remark-gfm'
+import { GFM_OPTIONS } from '../../core/markdown/gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
@@ -154,7 +155,7 @@ export async function renderExport(markdown: string, title: string, resolveImage
   const report = { omittedHtml: 0, hasMath: false, failedDiagrams: 0 }
   const processor = unified()
     .use(remarkParse)
-    .use(remarkGfm)
+    .use(remarkGfm, GFM_OPTIONS)
     .use(remarkMath)
     .use(remarkDemoteCurrency)
     .use(embedImages(resolveImage))

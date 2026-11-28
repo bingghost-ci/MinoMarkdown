@@ -2,6 +2,7 @@ import type { Options } from 'remark-stringify'
 import { mathValues } from '../../core/markdown/math'
 import { ALERT_MARKER } from '../../core/markdown/alerts'
 import { isTocMarker } from '../../core/markdown/toc'
+import { guardTildes } from './tildes'
 
 type Handler = NonNullable<NonNullable<Options['handlers']>['text']>
 type Parent = Parameters<Handler>[1]
@@ -51,12 +52,14 @@ function keepAlertMarker(written: string, node: Parameters<Handler>[0], parent: 
 const writeText: Handler = (node, parent, state, info) => {
   const value = node.value as string
   const keepDollars = value.includes('$') && dollarsAreLiteral(node, parent)
+  const tildes = value.includes('~')
   const escape = (text: string, after: string): string => {
     const options = { ...info, after, encode: [] }
-    if (!keepDollars) return state.safe(text, options)
+    if (!keepDollars && !tildes) return state.safe(text, options)
+    // GFM escapes every `~` in text; with single-tilde strikethrough off, `guardTildes` escapes only the runs.
     const unsafe = state.unsafe
-    state.unsafe = unsafe.filter((pattern) => pattern.character !== '$')
-    try { return state.safe(text, options) }
+    state.unsafe = unsafe.filter((pattern) => !(keepDollars && pattern.character === '$') && !(tildes && pattern.character === '~' && pattern.inConstruct === 'phrasing'))
+    try { return tildes ? guardTildes(state.safe(text, options), info.before, after) : state.safe(text, options) }
     finally { state.unsafe = unsafe }
   }
   // Runs with emphasis markers, backslashes or pipes, and unpaired `$`, are escaped whole as before.

@@ -2,6 +2,7 @@ import type { Root } from 'mdast'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import rehypeStringify from 'rehype-stringify'
 import remarkGfm from 'remark-gfm'
+import { GFM_OPTIONS } from '../../core/markdown/gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
@@ -63,7 +64,7 @@ const previewSchema = withInlineTags(withMathClasses({ ...defaultSchema, protoco
 export function renderMarkdownPreview(markdown: string, assetKey?: string, captions = true, parsers?: CodeParsers, math?: MathRenderer): string {
   return String(unified()
     .use(remarkParse)
-    .use(remarkGfm)
+    .use(remarkGfm, GFM_OPTIONS)
     .use(remarkMath)
     .use(remarkDemoteCurrency)
     .use(headingAnchors)

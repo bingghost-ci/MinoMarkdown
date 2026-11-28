@@ -1,5 +1,6 @@
 import type { Root } from 'mdast'
 import remarkGfm from 'remark-gfm'
+import { GFM_OPTIONS } from './gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import remarkStringify from 'remark-stringify'
@@ -17,7 +18,7 @@ export function exceedsVisualLimit(text: string): boolean {
   return new TextEncoder().encode(text).length > VISUAL_SIZE_LIMIT_BYTES
 }
 
-const processor = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkDemoteCurrency).use(remarkStringify)
+const processor = unified().use(remarkParse).use(remarkGfm, GFM_OPTIONS).use(remarkMath).use(remarkDemoteCurrency).use(remarkStringify)
 const parseTree = (markdown: string) => processor.runSync(processor.parse(markdown), markdown) as Root
 const supportedNodes = new Set([
   'root', 'paragraph', 'heading', 'text', 'strong', 'emphasis', 'delete',
@@ -119,13 +120,6 @@ function unsupportedIssues(tree: Root, body: string): CompatibilityIssue[] {
       // Syntax other editors read that CommonMark keeps as text: the editor would escape it on save.
       const extension = textExtensions.find(([pattern]) => pattern.test(text))
       if (extension) issues.push({ code: 'UNKNOWN_EXTENSION', detail: extension[1], offset: start })
-    }
-    // GFM also reads `~x~` as strikethrough, and the editor writes every strikethrough as `~~x~~`.
-    if (node.type === 'delete') {
-      const start = node.position?.start?.offset
-      if (start !== undefined && body[start] === '~' && body[start + 1] !== '~') {
-        issues.push({ code: 'UNKNOWN_EXTENSION', detail: 'Single-tilde strikethrough would be rewritten', offset: start })
-      }
     }
   })
   return issues

@@ -14,6 +14,8 @@ import { duplicateBlock, moveBlock } from '../src/features/editor/blockCommands'
 import { findInDoc } from '../src/features/editor/find'
 import { literalLinkHandler, withLiteralLinks } from '../src/features/editor/literalLinks'
 import { safeTextHandler } from '../src/features/editor/markdownStringify'
+import { MILKDOWN_STRIKE_MARKER, STRICT_STRIKE_RULE, guardTildes } from '../src/features/editor/tildes'
+import { renderMarkdownPreview } from '../src/features/preview/renderMarkdownPreview'
 import { outlineFromSource } from '../src/features/outline/outline'
 import { bootMilkdown } from './helpers/milkdownPipeline'
 
@@ -91,7 +93,6 @@ describe('extension syntax other editors read', () => {
     'text :span[t]{.red} more\n',
     'note^[inline]\n',
     'a ==highlight== b\n',
-    'H~2~O\n',
   ])('is kept as source: %j', (source) => {
     expect(mode(source)).toBe('source-protected')
   })
@@ -103,10 +104,61 @@ describe('extension syntax other editors read', () => {
     'C++ uses std::vector here.\n',
     'Time 10:30, ratio 1:2.\n',
     'Real ~~strike~~ stays.\n',
+    // A single tilde is text and saved as typed, so subscript as other editors write it needs no protection.
+    'H~2~O\n',
     'Code `[[x]]` and `^[y]`.\n',
     'An escaped \\[\\[x\\]\\] stays.\n',
   ])('does not protect %j', (source) => {
     expect(mode(source)).toBe('visual')
+  })
+})
+
+describe('tildes', () => {
+  const ranges = '值1~2万亿，这个TPU可能也是1~2万亿\n'
+
+  it.each([
+    ranges,
+    '约 3~5 天\n',
+    '| a | b |\n| --- | --- |\n| 1~2 | x~y~z |\n',
+    'Real ~~strike~~ stays.\n',
+    'Escaped \\~~ not strike \\~~ stays.\n',
+  ])('opens %j in the visual editor and saves it unchanged', async (source) => {
+    expect(mode(source)).toBe('visual')
+    const roundTrip = await milkdownPipeline()
+    const saved = roundTrip(source)
+    expect(saved.replace(/ +\|/g, ' |').replace(/-{3,}/g, '---')).toBe(source)
+    expect(roundTrip(saved)).toBe(saved)
+  })
+
+  it('reads a single tilde as text everywhere and still strikes a double one', () => {
+    expect(renderMarkdownPreview(ranges)).not.toContain('<del>')
+    expect(renderMarkdownPreview('a ~~b~~ c\n')).toContain('<del>b</del>')
+  })
+
+  it('escapes only tildes that would form a run', async () => {
+    const roundTrip = await milkdownPipeline()
+    expect(roundTrip('a~ ~~b~~\n')).toBe('a~ ~~b~~\n')
+    // Unequal runs strike nothing: the pair is escaped, a run of three never strikes.
+    expect(roundTrip('a ~~b~~~\n')).toBe('a \\~~b~~~\n')
+    expect(roundTrip('好事儿~~~｜继续猛干~~~\n')).toBe('好事儿~~~｜继续猛干~~~\n')
+    expect(roundTrip('~~b~~~ c\n')).toBe('\\~~b~~~ c\n')
+    expect(roundTrip('a~~\n')).toBe('a\\~~\n')
+  })
+
+  it('keeps a tilde at the edge of a text from joining the strikethrough beside it', () => {
+    expect(guardTildes('~', '~~x~~', '')).toBe('\\~')
+    expect(guardTildes('a~', '', '~~x')).toBe('a\\~')
+    expect(guardTildes('~~~', '~', '')).toBe('\\~\\~~')
+    expect(guardTildes('a~~~', '', '~')).toBe('a\\~~\\~')
+    expect(guardTildes('\\~~~', '', '')).toBe('\\~\\~~')
+  })
+
+  it('strikes only `~~x~~` while typing', () => {
+    expect(readFileSync('node_modules/@milkdown/preset-gfm/src/mark/strike-through.ts', 'utf8')).toContain(MILKDOWN_STRIKE_MARKER)
+    expect(STRICT_STRIKE_RULE.exec('a ~~b~~')?.[2]).toBe('b')
+    expect(STRICT_STRIKE_RULE.test('a ~b~')).toBe(false)
+    expect(STRICT_STRIKE_RULE.test('1~2万亿，也是 1~')).toBe(false)
+    expect(STRICT_STRIKE_RULE.test('a ~~b~~~')).toBe(false)
   })
 })
 

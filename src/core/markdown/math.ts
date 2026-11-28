@@ -3,7 +3,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
-import { parseGfm } from './gfm'
+import { GFM_OPTIONS, parseGfm } from './gfm'
 
 type MathTreeNode = { type: string; value?: string; children?: MathTreeNode[]; position?: { start?: { offset?: number }; end?: { offset?: number } } }
 
@@ -45,7 +45,7 @@ export function remarkDemoteCurrency() {
   return (tree: Root, file: { toString(): string }) => { demote(tree as unknown as MathTreeNode, String(file)) }
 }
 
-const mathMarkdown = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkDemoteCurrency)
+const mathMarkdown = unified().use(remarkParse).use(remarkGfm, GFM_OPTIONS).use(remarkMath).use(remarkDemoteCurrency)
 
 export function parseMathTree(markdown: string): Root {
   return mathMarkdown.runSync(mathMarkdown.parse(markdown), markdown) as Root
