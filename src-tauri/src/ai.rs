@@ -89,7 +89,7 @@ struct AiConfigPatch {
     api: Option<String>,
 }
 
-const BUILT_IN: [&str; 3] = ["deepseek", "openai", "custom"];
+const BUILT_IN: [&str; 4] = ["deepseek", "openai", "anthropic", "custom"];
 const MAX_CUSTOM_PROVIDERS: usize = 24;
 const MAX_PROVIDER_NAME_CHARS: usize = 40;
 
@@ -113,6 +113,16 @@ fn provider_defaults(provider: &str) -> Option<(&'static str, &'static str)> {
     match provider {
         "deepseek" => Some(("https://api.deepseek.com/v1", "deepseek-chat")),
         "openai" => Some(("https://api.openai.com/v1", "gpt-4o-mini")),
+        "anthropic" => Some(("https://api.anthropic.com", "claude-opus-5-5")),
+        _ => None,
+    }
+}
+
+/// The one protocol a fixed service speaks. The user's own providers and `custom` may speak either.
+fn fixed_api(provider: &str) -> Option<&'static str> {
+    match provider {
+        "deepseek" | "openai" => Some("openai"),
+        "anthropic" => Some("anthropic"),
         _ => None,
     }
 }
@@ -140,8 +150,8 @@ fn valid_model(model: &str) -> bool {
 
 fn valid(config: &AiConfig) -> bool {
     config.schema_version == 1 && is_provider(config, &config.provider) && parse_base_url(&config.base_url).is_some() && valid_model(&config.model) && is_api(&config.api)
-        // The two fixed services speak one protocol; only an address the user chose can speak the other.
-        && (config.api == "openai" || !matches!(config.provider.as_str(), "deepseek" | "openai"))
+        // The fixed services speak one protocol each; only an address the user chose can speak either.
+        && fixed_api(&config.provider).is_none_or(|api| config.api == api)
         && config.providers.iter().all(|(id, memory)| is_provider(config, id) && parse_base_url(&memory.base_url).is_some() && valid_model(&memory.model) && is_api(&memory.api))
         && config.custom_providers.len() <= MAX_CUSTOM_PROVIDERS
         && config.custom_providers.iter().all(|(id, name)| valid_provider_id(id) && valid_provider_name(name))
@@ -171,7 +181,7 @@ fn apply_patch(current: &AiConfig, patch: serde_json::Value) -> Result<AiConfig,
             } else if let Some((base_url, model)) = provider_defaults(&next.provider) {
                 next.base_url = base_url.into();
                 next.model = model.into();
-                next.api = default_api();
+                next.api = fixed_api(&next.provider).unwrap_or("openai").into();
             }
         }
     }
@@ -221,7 +231,20 @@ fn path(app: &AppHandle) -> Result<PathBuf, String> { record_path(app, "ai.json"
 
 /// A missing, oversized, linked, corrupt or invalid file reads as the defaults, which keep AI off.
 fn read_at(path: &Path) -> AiConfig {
-    load_record::<AiConfig>(path, CONFIG_LIMIT_BYTES).filter(valid).unwrap_or_default()
+    load_record::<AiConfig>(path, CONFIG_LIMIT_BYTES).map(adopt_built_in).filter(valid).unwrap_or_default()
+}
+
+/// Claude became a built-in service under the id the Anthropic preset gave a provider the user added. Such a provider
+/// is taken over by the built-in one, with its address, model and key (the keychain item has the same name), rather
+/// than making the whole file invalid.
+fn adopt_built_in(mut config: AiConfig) -> AiConfig {
+    for id in BUILT_IN {
+        if config.custom_providers.remove(id).is_none() { continue; }
+        let Some(api) = fixed_api(id) else { continue };
+        if config.provider == id { config.api = api.into(); }
+        if let Some(memory) = config.providers.get_mut(id) { memory.api = api.into(); }
+    }
+    config
 }
 
 fn write_at(path: &Path, config: &AiConfig) -> Result<(), String> {
@@ -599,7 +622,8 @@ fn http_agent(loopback: bool, timing: Timing, total: Option<Duration>) -> ureq::
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Anthropic's API requires a ceiling on the answer; this leaves room for a long rewrite of a document section.
-const ANTHROPIC_MAX_TOKENS: u32 = 8192;
+/// Current Claude models think before they answer, and the thinking counts against this ceiling too.
+const ANTHROPIC_MAX_TOKENS: u32 = 32000;
 
 /// How each protocol carries the key: a bearer token, or Anthropic's own header beside the API version.
 fn auth_headers(anthropic: bool, key: Option<&str>) -> Vec<(&'static str, String)> {
@@ -1054,7 +1078,7 @@ mod tests {
         assert!(head.contains("\r\nanthropic-version: 2023-06-01\r\n"), "{head}");
         assert!(!head.contains("authorization"), "{head}");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body, serde_json::json!({ "model": "claude-test", "max_tokens": 8192, "stream": true, "temperature": 0.5, "system": "简洁回答", "messages": [{ "role": "user", "content": "你好" }] }));
+        assert_eq!(body, serde_json::json!({ "model": "claude-test", "max_tokens": 32000, "stream": true, "temperature": 0.5, "system": "简洁回答", "messages": [{ "role": "user", "content": "你好" }] }));
 
         let url = |raw: &str| parse_base_url(raw).unwrap();
         assert_eq!(endpoint(&url("https://api.anthropic.com"), true, "messages"), "https://api.anthropic.com/v1/messages");
@@ -1092,6 +1116,25 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_added_from_the_old_anthropic_preset_becomes_the_built_in_one() {
+        let mut stored = AiConfig { enabled: true, consented: true, ..AiConfig::default() };
+        stored.custom_providers.insert("anthropic".into(), "Anthropic".into());
+        stored.custom_providers.insert("mine".into(), "我的".into());
+        stored.providers.insert("anthropic".into(), ProviderMemory { base_url: "https://api.anthropic.com".into(), model: "claude-sonnet-5-5".into(), api: "anthropic".into() });
+        assert!(!valid(&stored));
+        let adopted = adopt_built_in(stored);
+        assert!(valid(&adopted));
+        assert_eq!(adopted.custom_providers.keys().collect::<Vec<_>>(), ["mine"]);
+        let selected = apply_patch(&adopted, serde_json::json!({ "provider": "anthropic" })).unwrap();
+        assert_eq!((selected.base_url.as_str(), selected.model.as_str(), selected.api.as_str()), ("https://api.anthropic.com", "claude-sonnet-5-5", "anthropic"));
+        // Selected when it was taken over: the configuration stays as it was, now under the built-in provider.
+        let mut current = selected.clone();
+        current.custom_providers.insert("anthropic".into(), "Anthropic".into());
+        assert!(!valid(&current));
+        assert_eq!(adopt_built_in(current), selected);
+    }
+
+    #[test]
     fn providers_of_the_users_own_are_added_selected_and_removed() {
         let spec = |id: &str, url: &str, api: &str| serde_json::json!({ "id": id, "name": "我的网关", "baseUrl": url, "model": "m-1", "api": api });
         let start = AiConfig { enabled: true, consented: true, ..AiConfig::default() };
@@ -1113,6 +1156,11 @@ mod tests {
         let deepseek = apply_patch(&both, serde_json::json!({ "provider": "deepseek" })).unwrap();
         assert_eq!(deepseek.api, "openai");
         assert_eq!(apply_patch(&deepseek, serde_json::json!({ "api": "anthropic" })), Err("AI_INVALID_CONFIG".into()));
+        // Claude, the built-in Anthropic service, starts on its own address and protocol and keeps that protocol.
+        let claude = apply_patch(&deepseek, serde_json::json!({ "provider": "anthropic" })).unwrap();
+        assert_eq!((claude.base_url.as_str(), claude.model.as_str(), claude.api.as_str()), ("https://api.anthropic.com", "claude-opus-5-5", "anthropic"));
+        assert_eq!(apply_patch(&claude, serde_json::json!({ "api": "openai" })), Err("AI_INVALID_CONFIG".into()));
+        assert_eq!(apply_patch(&claude, serde_json::json!({ "provider": "deepseek" })).unwrap().api, "openai");
         assert_eq!(apply_patch(&both, serde_json::json!({ "api": "gemini" })), Err("AI_INVALID_CONFIG".into()));
         // The protocol of the user's own providers, and of the old single `custom` slot, can be changed.
         assert_eq!(apply_patch(&back, serde_json::json!({ "api": "anthropic" })).unwrap().api, "anthropic");
@@ -1120,7 +1168,7 @@ mod tests {
 
         // What is refused: a taken or reserved id, a malformed one, a bad address, model, protocol or name.
         assert_eq!(add_provider(&both, spec("claude", "https://x.example/v1", "openai")), Err("AI_PROVIDER_EXISTS".into()));
-        for id in ["openai", "custom", "deepseek", "My-Gateway", "9lives", "a--b", "-a", "a-", "", "has space", &"a".repeat(33)] {
+        for id in ["openai", "custom", "deepseek", "anthropic", "My-Gateway", "9lives", "a--b", "-a", "a-", "", "has space", &"a".repeat(33)] {
             assert_eq!(add_provider(&start, spec(id, "https://x.example/v1", "openai")), Err("AI_INVALID_CONFIG".into()), "{id}");
         }
         assert_eq!(add_provider(&start, spec("ok", "http://x.example/v1", "openai")), Err("AI_INVALID_CONFIG".into()));
@@ -1623,7 +1671,7 @@ mod tests {
         // The view names which keys exist and never what they are.
         store_key(config.clone(), secrets, Some("openai"), SECRET).unwrap();
         let shown = serde_json::to_string(&view(openai, secrets)).unwrap();
-        assert!(shown.contains(r#""hasKey":true,"keys":{"custom":true,"deepseek":false,"openai":true}"#), "{shown}");
+        assert!(shown.contains(r#""hasKey":true,"keys":{"anthropic":false,"custom":true,"deepseek":false,"openai":true}"#), "{shown}");
         assert!(!shown.contains(SECRET) && !shown.contains("local-key"));
     }
 
@@ -1771,7 +1819,7 @@ mod tests {
         let shown = view(read_at(&file), state.secrets.as_ref());
         assert!(shown.has_key);
         let shown = serde_json::to_string(&shown).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&shown).unwrap(), serde_json::json!({ "schemaVersion": 1, "enabled": true, "consented": true, "provider": "deepseek", "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat", "hasKey": true, "keys": { "deepseek": true, "openai": false, "custom": false } }));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&shown).unwrap(), serde_json::json!({ "schemaVersion": 1, "enabled": true, "consented": true, "provider": "deepseek", "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat", "hasKey": true, "keys": { "deepseek": true, "openai": false, "anthropic": false, "custom": false } }));
         assert!(!shown.contains(SECRET));
         assert!(!String::from_utf8(fs::read(&file).unwrap()).unwrap().contains(SECRET));
         // Each provider has its own key.

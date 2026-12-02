@@ -7,7 +7,7 @@ import { translateStatus, type Language } from '../i18n'
 import { readingStyles, type ReadingStyle } from '../../features/reading/styles'
 // The diagrams page brings the looks with it, so it loads when the page is opened, not with the window.
 const DiagramSettings = lazy(() => import('./DiagramSettings').then((module) => ({ default: module.DiagramSettings })))
-import { modelChoices, providerHasKey, providersOf, validModel, validProviderId, type AiApi, type AiProvider } from '../../features/ai/client'
+import { chatModels, modelChoices, providerHasKey, providersOf, validModel, validProviderId, type AiApi, type AiProvider } from '../../features/ai/client'
 import { aiPresets, apiLabels, baseUrlHints, freeProviderId } from '../../features/ai/presets'
 import { codeColorIds, codeColorLabels, codePalette, noCustomCodeColors, syntaxRoleLabels, withCustomColor, type CodeColors, type CustomCodeColors } from '../../features/reading/codeColors'
 import type { SyntaxRole } from '../../core/markdown/syntaxRoleNames'
@@ -194,13 +194,14 @@ function AiSettings({ workspace: w }: { workspace: SettingsHost }) {
   const suggested = modelChoices(config.provider)
   const providers = providersOf(config)
   const current = providers.find((provider) => provider.id === config.provider)
-  // The two fixed services have one address and one protocol; everything else is the user's to set.
-  const fixed = config.provider === 'deepseek' || config.provider === 'openai'
+  // The fixed services have one address and one protocol each; everything else is the user's to set.
+  const fixed = config.provider === 'deepseek' || config.provider === 'openai' || config.provider === 'anthropic'
   const api: AiApi = config.api ?? 'openai'
-  const fetched = (ai.fetchedModels ?? []).filter((id) => !suggested.includes(id))
+  const listed = ai.fetchedModels && chatModels(ai.fetchedModels)
+  const fetched = (listed ?? []).filter((id) => !suggested.includes(id))
   // Fetching is a network request, so it needs what a question needs: AI switched on and a key (a local service needs none).
   const blocked = !config.enabled || !config.consented ? t('开启 AI 功能后才能获取') : !config.hasKey && !isLoopback(config.baseUrl) ? t('请先保存当前服务商的密钥') : null
-  const modelsStatus = blocked ?? (ai.modelsBusy ? t('正在获取…') : ai.modelsError ? translateStatus(ai.modelsError, settings.language) : ai.fetchedModels ? `${t('已获取模型：')}${ai.fetchedModels.length}` : t('向当前服务商查询可用的模型，只发送密钥，不发送文档'))
+  const modelsStatus = blocked ?? (ai.modelsBusy ? t('正在获取…') : ai.modelsError ? translateStatus(ai.modelsError, settings.language) : listed ? `${t('已获取模型：')}${listed.length}` : t('向当前服务商查询可用的模型，只发送密钥，不发送文档'))
   return <>
     {/* Changing where requests go asks for consent again; until it is given, the switch reads off. */}
     <ToggleRow title={t('开启 AI 功能')} note={config.enabled && !config.consented ? t('服务地址变了，需要重新确认：点开关再次同意后才会发出请求。') : t('默认关闭。关闭时 Mino 不发出任何网络请求。')} checked={config.enabled && config.consented} onChange={(checked) => ai.setEnabled(checked)} />

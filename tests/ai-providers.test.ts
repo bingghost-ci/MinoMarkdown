@@ -8,9 +8,9 @@ describe('providers of the user’s own', () => {
   const config: AiConfig = { ...disabledConfig, provider: 'my-gateway', api: 'anthropic', keys: { deepseek: false, openai: true, custom: false, 'my-gateway': true }, customProviders: { 'my-gateway': '公司网关', claude: 'Claude' } }
 
   it('lists the built-in providers first, then the user’s, each with its name', () => {
-    expect(providersOf(disabledConfig).map((provider) => provider.id)).toEqual(['deepseek', 'openai', 'custom'])
+    expect(providersOf(disabledConfig).map((provider) => provider.id)).toEqual(['deepseek', 'openai', 'anthropic', 'custom'])
     expect(providersOf(config)).toEqual([
-      { id: 'deepseek', name: 'DeepSeek', own: false }, { id: 'openai', name: 'OpenAI', own: false }, { id: 'custom', name: '自定义', own: false },
+      { id: 'deepseek', name: 'DeepSeek', own: false }, { id: 'openai', name: 'OpenAI', own: false }, { id: 'anthropic', name: 'Claude', own: false }, { id: 'custom', name: '自定义', own: false },
       { id: 'my-gateway', name: '公司网关', own: true }, { id: 'claude', name: 'Claude', own: true },
     ])
     expect(providerHasKey(config, 'my-gateway')).toBe(true)
@@ -21,10 +21,10 @@ describe('providers of the user’s own', () => {
 
   it('accepts the ids ai.rs accepts', () => {
     for (const id of ['a', 'my-gateway', 'p9', 'lm-studio', 'a'.repeat(32)]) expect(validProviderId(id), id).toBe(true)
-    for (const id of ['openai', 'custom', 'deepseek', 'My-Gateway', '9lives', 'a--b', '-a', 'a-', '', 'has space', 'a'.repeat(33)]) expect(validProviderId(id), id).toBe(false)
+    for (const id of ['openai', 'custom', 'deepseek', 'anthropic', 'My-Gateway', '9lives', 'a--b', '-a', 'a-', '', 'has space', 'a'.repeat(33)]) expect(validProviderId(id), id).toBe(false)
     // The same reserved names and the same two protocols as the Rust side.
     const rust = readFileSync('src-tauri/src/ai.rs', 'utf8')
-    expect(rust).toContain(`const BUILT_IN: [&str; 3] = [${providerIds.map((id) => `"${id}"`).join(', ')}];`)
+    expect(rust).toContain(`const BUILT_IN: [&str; ${providerIds.length}] = [${providerIds.map((id) => `"${id}"`).join(', ')}];`)
     expect(rust).toContain(`matches!(api, ${apiLabels.map(([api]) => `"${api}"`).join(' | ')})`)
   })
 
@@ -41,7 +41,8 @@ describe('providers of the user’s own', () => {
       expect(url.search + url.hash + url.username).toBe('')
       expect(Object.keys(baseUrlHints)).toContain(preset.api)
     }
-    expect(aiPresets.filter((preset) => preset.api === 'anthropic').map((preset) => preset.id)).toEqual(['anthropic'])
+    // Claude is a built-in provider, so no preset adds the same service again.
+    expect(aiPresets.some((preset) => new URL(preset.baseUrl).hostname === 'api.anthropic.com')).toBe(false)
   })
 
   it('finds a free id for a preset added twice', () => {

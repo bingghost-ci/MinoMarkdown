@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AiClient, disabledConfig, modelChoices, providerHasKey, suggestedModels, validModel, type AiStreamEvent, type AiTransport } from '../src/features/ai/client'
+import { AiClient, chatModels, disabledConfig, modelChoices, providerHasKey, suggestedModels, validModel, type AiStreamEvent, type AiTransport } from '../src/features/ai/client'
 import type { ChatMessage } from '../src/features/ai/prompts'
 
 type Call = { command: string; args?: Record<string, unknown> }
@@ -204,10 +204,13 @@ describe('AI client', () => {
   })
 
   it('offers a short list of suggestions per provider and accepts any model id', () => {
-    expect(suggestedModels).toEqual({ deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'gpt-4.1-mini'], custom: [] })
+    expect(suggestedModels).toEqual({ deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini'], anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], custom: [] })
     expect(modelChoices('deepseek')).toEqual(['deepseek-chat', 'deepseek-reasoner'])
     // Suggestions come first; what the service listed follows without repeats.
-    expect(modelChoices('openai', ['gpt-4.1', 'gpt-5', 'gpt-4o', 'o4-mini', 'gpt-5'])).toEqual(['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'o4-mini'])
+    expect(modelChoices('openai', ['gpt-4.1', 'gpt-7', 'gpt-4o', 'o1', 'gpt-7'])).toEqual([...suggestedModels.openai, 'gpt-7', 'o1'])
+    // A service's list loses what cannot answer a chat.
+    expect(chatModels(['gpt-6.2-sol', 'text-embedding-3-small', 'tts-1-hd', 'whisper-1', 'dall-e-3', 'gpt-image-2', 'gpt-4o-audio-preview', 'gpt-4o-realtime-preview', 'gpt-4o-mini-transcribe', 'omni-moderation-latest', 'babbage-002', 'gpt-4o-search-preview', 'deepseek-chat', 'qwen2.5:7b', 'claude-opus-5-5']))
+      .toEqual(['gpt-6.2-sol', 'deepseek-chat', 'qwen2.5:7b', 'claude-opus-5-5'])
     expect(modelChoices('custom', ['qwen2.5:7b', 'bad id'])).toEqual(['qwen2.5:7b'])
     for (const model of ['deepseek-chat', 'gpt-4o-mini', 'qwen2.5:7b', 'org/model_v1.2', 'ft:gpt-4o:org/custom', 'm'.repeat(100)]) expect(validModel(model), model).toBe(true)
     for (const model of ['', 'gpt 4', '模型', 'a"b', 'a\n', 'm'.repeat(101)]) expect(validModel(model), model).toBe(false)
@@ -222,7 +225,7 @@ describe('AI client', () => {
   })
 
   it('starts disabled, without consent or a key, on an https address', () => {
-    expect(disabledConfig).toMatchObject({ enabled: false, consented: false, hasKey: false, keys: { deepseek: false, openai: false, custom: false } })
+    expect(disabledConfig).toMatchObject({ enabled: false, consented: false, hasKey: false, keys: { deepseek: false, openai: false, anthropic: false, custom: false } })
     expect(disabledConfig.baseUrl).toMatch(/^https:\/\//)
   })
 })

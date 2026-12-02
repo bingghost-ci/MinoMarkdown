@@ -509,6 +509,8 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
 .ai-destination { margin: 0 16px 8px; border-radius: 8px; padding: 6px 10px; background: var(--raised); color: var(--ui-secondary); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .ai-destination strong { color: var(--ui-text); font-weight: 600; }
 .ai-destination em { color: var(--danger); font-style: normal; }
+.ai-destination .ai-model { max-width: 100%; margin: 0; border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; background: var(--sidebar); color: var(--ui-text); font: inherit; font-family: var(--code-font, ui-monospace, monospace); cursor: pointer; }
+.ai-destination .ai-model:disabled { cursor: default; opacity: 0.6; }
 .ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
 .ai-empty { margin: auto 0; color: var(--ui-muted); text-align: center; line-height: 1.7; }
 .ai-question { align-self: flex-end; max-width: 88%; border-radius: 14px 14px 4px 14px; padding: 8px 12px; background: var(--selected); color: var(--ui-text); line-height: 1.55; overflow-wrap: anywhere; }

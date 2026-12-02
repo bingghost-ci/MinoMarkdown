@@ -9,7 +9,6 @@ import type { AiApi } from './client'
 export type AiPreset = { id: string; name: string; baseUrl: string; api: AiApi; model: string; /** A service on this Mac, which needs no key. */ local?: boolean }
 
 export const aiPresets: readonly AiPreset[] = [
-  { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', api: 'anthropic', model: 'claude-sonnet-5-5' },
   { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', api: 'openai', model: 'openai/gpt-4o-mini' },
   { id: 'moonshot', name: 'Kimi（月之暗面）', baseUrl: 'https://api.moonshot.cn/v1', api: 'openai', model: 'moonshot-v1-8k' },
   { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', api: 'openai', model: 'glm-4-flash' },

@@ -4,7 +4,7 @@ import { PaneResizer } from './PaneResizer'
 import { AI_MAX, AI_MIN } from '../readingSettings'
 import type { DocumentWorkspace } from '../useDocumentWorkspace'
 import type { AiTurn } from '../aiAssistant'
-import { providersOf, type AiConfig } from '../../features/ai/client'
+import { chatModels, modelChoices, providersOf, type AiConfig } from '../../features/ai/client'
 
 /** The name of the selected provider: a built-in one's, or the one the user gave. */
 function providerName(config: AiConfig): string {
@@ -15,6 +15,27 @@ import { ModalBackdrop } from './FocusTrap'
 
 function host(baseUrl: string): string {
   try { return new URL(baseUrl).host } catch { return baseUrl }
+}
+
+/** Stands for "ask the service for its models" among the options; a model id never contains a space. */
+const FETCH = 'fetch models'
+
+/**
+ * The model that answers, chosen in the drawer itself: the common models of the provider, then what the service
+ * listed once fetched. The choice is saved like the one in the settings and counts from the next question on.
+ */
+export function ModelPicker({ workspace: w }: { workspace: DocumentWorkspace }) {
+  const { ai, t } = w
+  const common = modelChoices(ai.config.provider)
+  const listed = chatModels(ai.fetchedModels ?? []).filter((id) => !common.includes(id))
+  const known = common.includes(ai.config.model) || listed.includes(ai.config.model)
+  return <select className="ai-model" value={ai.config.model} disabled={ai.busy} aria-label={t('回答使用的模型')} title={t('回答使用的模型；换了之后，从下一个问题起生效')}
+    onChange={(event) => { const value = event.target.value; if (value === FETCH) void ai.fetchModels(); else void ai.pickModel(value) }}>
+    {!known && <option value={ai.config.model}>{ai.config.model}</option>}
+    {common.length > 0 && <optgroup label={t('常用模型')}>{common.map((id) => <option key={id} value={id}>{id}</option>)}</optgroup>}
+    {listed.length > 0 && <optgroup label={t('服务商提供的模型')}>{listed.map((id) => <option key={id} value={id}>{id}</option>)}</optgroup>}
+    {ai.fetchedModels === null && ai.config.consented && ai.config.hasKey && <option value={FETCH} disabled={ai.modelsBusy}>{t(ai.modelsBusy ? '正在获取…' : '获取服务商的全部模型…')}</option>}
+  </select>
 }
 
 function Answer({ turn, workspace: w }: { turn: AiTurn; workspace: DocumentWorkspace }) {
@@ -61,7 +82,7 @@ export function AiDrawer({ workspace: w }: { workspace: DocumentWorkspace }) {
       <button type="button" className="icon-button" title={t('清空对话')} aria-label={t('清空对话')} disabled={ai.turns.length === 0} onClick={ai.clear}><Eraser aria-hidden="true" /></button>
       <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={() => ai.setOpen(false)}><X aria-hidden="true" /></button>
     </header>
-    <p className="ai-destination">{t('提问时，文档内容会发送到')} <strong>{t(providerName(ai.config))}</strong> · <span className="ai-model" title={t('回答使用的模型，可在设置的“AI”页更换')}>{ai.config.model}</span> · {host(ai.config.baseUrl)}{!ai.config.hasKey && <> · <button type="button" className="ai-key-missing" onClick={() => { w.setSettingsTab('ai'); w.setSettingsOpen(true) }}>{t('尚未填写密钥，去设置')}</button></>}</p>
+    <p className="ai-destination">{t('提问时，文档内容会发送到')} <strong>{t(providerName(ai.config))}</strong> · <ModelPicker workspace={w} /> · {host(ai.config.baseUrl)}{!ai.config.hasKey && <> · <button type="button" className="ai-key-missing" onClick={() => { w.setSettingsTab('ai'); w.setSettingsOpen(true) }}>{t('尚未填写密钥，去设置')}</button></>}</p>
     <div ref={list} className="ai-turns" aria-live="polite">
       {ai.turns.length === 0 && <p className="ai-empty">{t('可以让 AI 概括这篇文档、解释选中的文字，或回答你的问题。')}<small>{t('为了节省用量，文档只在你提问时随问题一起发送；打开这个面板不会发送任何内容。')}</small></p>}
       {ai.turns.map((turn) => turn.role === 'user' ? <div key={turn.id} className="ai-turn ai-question">{t(turn.text)}</div> : <Answer key={turn.id} turn={turn} workspace={w} />)}

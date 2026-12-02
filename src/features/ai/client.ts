@@ -9,7 +9,7 @@ export type AiTransport = {
   listen<T>(event: string, handler: (payload: T) => void): Promise<() => void>
 }
 
-/** `deepseek`, `openai`, the single `custom` slot of earlier versions, or the id of a provider the user added. */
+/** `deepseek`, `openai`, `anthropic` (Claude), the single `custom` slot of earlier versions, or the id of a provider the user added. */
 export type AiProvider = string
 /** The wire protocol of a provider: OpenAI's chat completions, which most services speak, or Anthropic's messages. */
 export type AiApi = 'openai' | 'anthropic'
@@ -24,12 +24,16 @@ export type NewAiProvider = { id: string; name: string; baseUrl: string; model: 
 export type AiStreamEvent = { requestId: string; kind: 'delta' | 'done' | 'error'; text?: string; code?: string }
 export type AiChat = { requestId: string; done: Promise<string> }
 
-export const disabledConfig: AiConfig = { enabled: false, consented: false, provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', hasKey: false, keys: { deepseek: false, openai: false, custom: false } }
-export const providerLabels: Record<AiProvider, string> = { deepseek: 'DeepSeek', openai: 'OpenAI', custom: '自定义' }
+export const disabledConfig: AiConfig = { enabled: false, consented: false, provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', hasKey: false, keys: { deepseek: false, openai: false, anthropic: false, custom: false } }
+export const providerLabels: Record<AiProvider, string> = { deepseek: 'DeepSeek', openai: 'OpenAI', anthropic: 'Claude', custom: '自定义' }
 /** The providers every configuration has; `providersOf` adds the user's own. */
 export const providerIds = Object.keys(providerLabels) as AiProvider[]
-/** A few common models per provider, offered as a starting point. Any model name the service accepts can be typed instead. */
-export const suggestedModels: Record<AiProvider, readonly string[]> = { deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'gpt-4.1-mini'], custom: [] }
+/**
+ * Common models per provider, newest first, offered as a starting point. Any model name the service accepts can be
+ * typed instead, and "获取模型列表" adds what the account really has. OpenAI's list leaves out models that answer only
+ * through its Responses API (`-pro`, `-codex`) and those retired on 2026-12-11 (`gpt-5`, `o3`).
+ */
+export const suggestedModels: Record<AiProvider, readonly string[]> = { deepseek: ['deepseek-chat', 'deepseek-reasoner'], openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.2', 'gpt-5.1', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini'], anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], custom: [] }
 
 /** Every provider of a configuration, the built-in ones first, each with the name to show. */
 export function providersOf(config: AiConfig): { id: AiProvider; name: string; own: boolean }[] {
@@ -52,6 +56,14 @@ export function providerHasKey(config: AiConfig, provider: AiProvider): boolean 
 }
 
 /** The models to offer for a provider: its suggestions first, then what the service listed, without repeats. */
+/** Models a chat cannot use: what a service lists also has embeddings, speech, images and moderation. */
+const notChat = /(?:^|[-/_.])(?:embed|embedding|tts|whisper|transcribe|dall-e|image|audio|realtime|moderation|babbage|davinci|search-preview)(?:$|[-/_.:\d])/i
+
+/** The models of a service's list that can answer a chat. */
+export function chatModels(ids: readonly string[]): string[] {
+  return ids.filter((id) => !notChat.test(id))
+}
+
 export function modelChoices(provider: AiProvider, fetched: readonly string[] = []): string[] {
   return [...new Set([...(suggestedModels[provider] ?? []), ...fetched])].filter(validModel)
 }
