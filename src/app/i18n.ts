@@ -218,6 +218,8 @@ const english: Record<string, string> = {
   "已保存": "Saved",
   "未设置": "Not set",
   "回答使用的模型": "The model that answers",
+  "回答使用的服务商": "The provider that answers",
+  "回答使用的服务商；换了之后，下一个问题前会请你再次确认": "The provider that answers; after a change you confirm again before the next question",
   "回答使用的模型；换了之后，从下一个问题起生效": "The model that answers; a change applies from the next question",
   "获取服务商的全部模型…": "Fetch All Models from the Provider…",
   "正在思考…": "Thinking…",

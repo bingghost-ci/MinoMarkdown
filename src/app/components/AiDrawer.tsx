@@ -17,6 +17,19 @@ function host(baseUrl: string): string {
   try { return new URL(baseUrl).host } catch { return baseUrl }
 }
 
+/**
+ * The service that answers, chosen in the drawer: the built-in ones and the user's own, the old `custom` slot only
+ * while it is in use. Requests then go to another address, so the next question asks for consent again.
+ */
+export function ProviderPicker({ workspace: w }: { workspace: DocumentWorkspace }) {
+  const { ai, t } = w
+  const providers = providersOf(ai.config).filter(({ id }) => id !== 'custom' || ai.config.provider === 'custom')
+  return <select className="ai-model ai-provider" value={ai.config.provider} disabled={ai.busy} aria-label={t('回答使用的服务商')} title={t('回答使用的服务商；换了之后，下一个问题前会请你再次确认')}
+    onChange={(event) => void ai.saveConfig({ provider: event.target.value })}>
+    {providers.map(({ id, name }) => <option key={id} value={id}>{t(name)}</option>)}
+  </select>
+}
+
 /** Stands for "ask the service for its models" among the options; a model id never contains a space. */
 const FETCH = 'fetch models'
 
@@ -82,7 +95,7 @@ export function AiDrawer({ workspace: w }: { workspace: DocumentWorkspace }) {
       <button type="button" className="icon-button" title={t('清空对话')} aria-label={t('清空对话')} disabled={ai.turns.length === 0} onClick={ai.clear}><Eraser aria-hidden="true" /></button>
       <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={() => ai.setOpen(false)}><X aria-hidden="true" /></button>
     </header>
-    <p className="ai-destination">{t('提问时，文档内容会发送到')} <strong>{t(providerName(ai.config))}</strong> · <ModelPicker workspace={w} /> · {host(ai.config.baseUrl)}{!ai.config.hasKey && <> · <button type="button" className="ai-key-missing" onClick={() => { w.setSettingsTab('ai'); w.setSettingsOpen(true) }}>{t('尚未填写密钥，去设置')}</button></>}</p>
+    <p className="ai-destination">{t('提问时，文档内容会发送到')} <ProviderPicker workspace={w} /> <ModelPicker workspace={w} /> · {host(ai.config.baseUrl)}{!ai.config.hasKey && <> · <button type="button" className="ai-key-missing" onClick={() => { w.setSettingsTab('ai'); w.setSettingsOpen(true) }}>{t('尚未填写密钥，去设置')}</button></>}</p>
     <div ref={list} className="ai-turns" aria-live="polite">
       {ai.turns.length === 0 && <p className="ai-empty">{t('可以让 AI 概括这篇文档、解释选中的文字，或回答你的问题。')}<small>{t('为了节省用量，文档只在你提问时随问题一起发送；打开这个面板不会发送任何内容。')}</small></p>}
       {ai.turns.map((turn) => turn.role === 'user' ? <div key={turn.id} className="ai-turn ai-question">{t(turn.text)}</div> : <Answer key={turn.id} turn={turn} workspace={w} />)}
