@@ -156,10 +156,21 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
 .editor-root .milkdown .ProseMirror .milkdown-image-block > .image-wrapper { max-width: min(100%, 880px); }
 .editor-root .milkdown .ProseMirror .milkdown-image-block > .image-wrapper img { max-width: 100%; object-fit: contain; }
 .editor-root .milkdown .ProseMirror .mino-html { cursor: default; }
-.editor-root .milkdown .ProseMirror .mino-html-block { display: block; }
+.editor-root .milkdown .ProseMirror .mino-html.is-block { display: block; }
 .editor-root .milkdown .ProseMirror .mino-html img { display: inline-block; max-width: 100%; height: auto; vertical-align: middle; }
 .editor-root .milkdown .ProseMirror .mino-html-missing { color: var(--muted, #888); }
 .editor-root .milkdown .ProseMirror .mino-html.ProseMirror-selectednode { outline: 2px solid var(--accent, #4a7); outline-offset: 2px; }
+.editor-root .milkdown .ProseMirror .mino-html-a { color: var(--link); text-decoration: underline 1px; text-underline-offset: 3px; }
+/* Raw HTML that is markup alone (`<div align="center">`, `</kbd>`, a comment; editor/htmlLayout.ts): small while writing, gone while reading. Alignment of the blocks a wrapper holds is in reading/css.ts. */
+.editor-root .milkdown .ProseMirror :is(.mino-html-tag, .mino-html-tag-line) { font-family: var(--code-font, monospace); font-size: 0.75em; color: var(--muted, #888); }
+.editor-root .milkdown .ProseMirror .mino-html-tag-line { margin-block: 0.2em; text-indent: 0; text-align: left; line-height: 1.4; }
+.editor-root .milkdown .ProseMirror .mino-html-tag-line .mino-html-tag { font-size: inherit; }
+.editor-panel[data-reading="true"] .editor-root .milkdown .ProseMirror :is(.mino-html-tag, .mino-html-tag-line) { display: none; }
+/* A `<details>` is shown open in the editor: its summary as a title, its contents marked at the side. */
+.editor-root .milkdown .ProseMirror .mino-html-summary { display: block; font-weight: var(--strong-weight, 700); }
+.editor-root .milkdown .ProseMirror .mino-html-summary::before { content: "▾ "; color: var(--muted, #888); }
+.editor-root .milkdown .ProseMirror .mino-in-details { border-left: 2px solid var(--rule); padding-left: 0.9em; }
+.editor-root .milkdown .ProseMirror .mino-align-center > .image-wrapper, .editor-root .milkdown .ProseMirror .mino-align-center table { margin-inline: auto; }
 .editor-root .milkdown .ProseMirror p, .editor-root .milkdown .ProseMirror li { line-height: inherit; }
 .editor-root .milkdown .ProseMirror .milkdown-code-block { margin: 1.1em 0; padding: 6px 18px 14px; border-radius: 8px; background: var(--code-bg); }
 .editor-root .milkdown .ProseMirror .milkdown-code-block .cm-editor { background: transparent; }

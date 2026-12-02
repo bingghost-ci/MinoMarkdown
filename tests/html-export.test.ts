@@ -82,7 +82,9 @@ describe('self-contained HTML export', () => {
   it('reports raw HTML it removes from a source-protected document, but not comments', async () => {
     const source = '# 技术方案\n\n<div onclick="alert(1)">内容</div>\n\n<!-- 备注 -->\n\n<script>alert(1)</script>\n\n:::note\n指令\n:::\n'
     const { html, omittedHtml } = await renderExport(source, '技术方案', async () => null)
-    expect(omittedHtml).toBe(2)
+    // The div is in the subset that is drawn, without its handler; only the script is removed.
+    expect(omittedHtml).toBe(1)
+    expect(html).toContain('<div>内容</div>')
     expect(html).not.toContain('<script>alert')
     expect(html).not.toContain('onclick')
     expect(html).toContain('技术方案')
@@ -99,6 +101,8 @@ describe('snapshot resources without an editor instance', () => {
   it('rejects images that can not be read locally', () => {
     expect(() => snapshotResources(['https://example.com/x.png'], new Map(), true)).toThrow('EXPORT_RESOURCE_MISSING')
     expect(() => snapshotResources(['assets/a.png'], new Map(), false)).toThrow('EXPORT_RESOURCE_MISSING')
-    expect(() => snapshotResources(['../secret.png'], new Map(), true)).toThrow('EXPORT_RESOURCE_MISSING')
+    expect(() => snapshotResources(['配图/../secret.png'], new Map(), true)).toThrow('EXPORT_RESOURCE_MISSING')
+    // A path up the tree is left to Rust, which reads it only inside an open folder that holds the document.
+    expect(snapshotResources(['../shared.png'], new Map(), true).diskAssets).toEqual([{ url: '../shared.png', relative: '../shared.png' }])
   })
 })

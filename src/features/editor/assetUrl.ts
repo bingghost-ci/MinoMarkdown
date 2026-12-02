@@ -1,4 +1,4 @@
-import { isInlineImageData, localHtmlImagePath } from '../../core/markdown/htmlImages'
+import { isInlineImageData, localHtmlImagePath } from '../../core/markdown/htmlFragments'
 
 const prefix = 'mino-asset://localhost/'
 
@@ -7,9 +7,20 @@ function encodeSegment(segment: string): string {
   return encodeURIComponent(segment).replace(/[()'!*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
 }
 
-/** URL the webview loads lazily for an image beside a granted document. */
+/**
+ * URL the webview loads lazily for an image a granted document names. `..` can't travel in a URL, which folds it
+ * away, so a path that starts N folders up is sent as `<key>~N/…` and an absolute one as `<key>~/…`; Rust's
+ * `parse_asset_path` reads them back.
+ */
 export function assetUrl(assetKey: string, relative: string): string {
-  return `${prefix}${assetKey}/${relative.split('/').map(encodeSegment).join('/')}`
+  let rest = relative
+  let lead = assetKey
+  if (rest.startsWith('/')) { rest = rest.slice(1); lead = `${assetKey}~` } else {
+    let ups = 0
+    while (rest.startsWith('../')) { rest = rest.slice(3); ups++ }
+    if (ups) lead = `${assetKey}~${ups}`
+  }
+  return `${prefix}${lead}/${rest.split('/').map(encodeSegment).join('/')}`
 }
 
 /**
@@ -29,7 +40,11 @@ export function isAssetUrl(url: string): boolean {
 /** The document-relative path behind an asset URL, or null for any other URL. */
 export function relativeFromAssetUrl(url: string): string | null {
   if (!isAssetUrl(url)) return null
-  const parts = url.slice(prefix.length).split('/').slice(1)
+  const [first = '', ...parts] = url.slice(prefix.length).split('/')
   if (parts.length === 0) return null
-  try { return parts.map(decodeURIComponent).join('/') } catch { return null }
+  const marker = first.indexOf('~')
+  const ups = marker < 0 ? '' : first.slice(marker + 1)
+  const lead = marker < 0 ? '' : ups === '' ? '/' : /^[1-9]\d*$/.test(ups) ? '../'.repeat(Number(ups)) : null
+  if (lead === null) return null
+  try { return lead + parts.map(decodeURIComponent).join('/') } catch { return null }
 }

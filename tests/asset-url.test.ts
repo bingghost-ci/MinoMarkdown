@@ -7,7 +7,7 @@ describe('asset URLs', () => {
   const key = 'a'.repeat(32)
 
   it('round-trips names with spaces, Chinese and parentheses', () => {
-    for (const relative of ['assets/图 1.png', 'a(b)/c).png', "it's!.jpg", 'x%20y.png']) {
+    for (const relative of ['../../images/图 1.png', '../a.png', '/Users/me/图片/a b.png', 'assets/图 1.png', 'a(b)/c).png', "it's!.jpg", 'x%20y.png']) {
       const url = assetUrl(key, relative)
       expect(isAssetUrl(url)).toBe(true)
       expect(relativeFromAssetUrl(url)).toBe(relative)
@@ -18,6 +18,12 @@ describe('asset URLs', () => {
     const url = assetUrl(key, 'assets/a(1.png')
     const markdown = rewriteImageUrls('![x](assets/b.png)\n', new Map([['assets/b.png', url]]))
     expect(imageUrlsIn(markdown)).toEqual([url])
+  })
+
+  it('never lets a parent step reach the URL, where it would be folded away', () => {
+    expect(assetUrl(key, '../../images/a.jpg')).toBe(`mino-asset://localhost/${key}~2/images/a.jpg`)
+    expect(assetUrl(key, '/tmp/a.jpg')).toBe(`mino-asset://localhost/${key}~/tmp/a.jpg`)
+    expect(new URL(assetUrl(key, '../../images/a.jpg')).pathname).toBe(`/${key}~2/images/a.jpg`)
   })
 
   it('leaves other URLs alone', () => {

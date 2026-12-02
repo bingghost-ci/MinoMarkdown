@@ -13,10 +13,11 @@ describe('inline and small elements (T125)', () => {
     expect(html).toContain('x<sup>2</sup>')
   })
 
-  it('keeps tags with attributes, unclosed tags and other tags out', () => {
-    const html = renderMarkdownPreview('<kbd onclick="x()">A</kbd> <mark style="color:red">B</mark> <kbd>C <b>D</b> <span>E</span>\n\n<mark>块\n\n另一段</mark>\n')
-    expect(html).not.toMatch(/<kbd|<mark|onclick|style=|<span|<b>/)
-    expect(html).toContain('A')
+  it('drops their attributes, keeps a link\'s address, and leaves unclosed tags out', () => {
+    const html = renderMarkdownPreview('<kbd onclick="x()">A</kbd> <mark style="color:red">B</mark> <a href="https://x.dev" onmouseover="x()">C</a> <kbd>D <b>E</b>\n\n<mark>块\n\n另一段</mark>\n')
+    expect(html).toContain('<kbd>A</kbd> <mark>B</mark> <a href="https://x.dev">C</a> D <b>E</b>')
+    expect(html).not.toMatch(/onclick|onmouseover|style=|<kbd>D|<mark>块/)
+    expect(renderMarkdownPreview('<a href="javascript:alert(1)">x</a>\n')).not.toContain('javascript')
   })
 
   it('styles them for the editor and the page alike, with a mark the text stays readable on', () => {

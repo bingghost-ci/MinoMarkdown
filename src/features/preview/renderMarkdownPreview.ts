@@ -15,9 +15,10 @@ import { rehypeFigures } from '../../core/markdown/figures'
 import { rehypeAlerts } from '../../core/markdown/alerts'
 import { rehypeToc } from '../../core/markdown/toc'
 import { remarkInlineTags, withInlineTags } from '../../core/markdown/inlineTags'
+import { remarkHtmlWrappers } from '../../core/markdown/htmlWrappers'
 import { rehypeNumericColumns } from '../../core/markdown/numericColumns'
 import { rehypeCodeLabels, rehypeHighlightCode, type CodeParsers } from '../../core/markdown/highlight'
-import { missingImageText, remarkHtmlImages } from '../../core/markdown/htmlImages'
+import { missingImageText, remarkHtmlFragments } from '../../core/markdown/htmlFragments'
 
 // Only a standalone, empty anchor immediately before a heading is promoted to
 // a preview heading id. The source document is never changed by this renderer.
@@ -54,7 +55,7 @@ function blockImages(assetKey?: string) {
   }
 }
 
-// `data` reaches the sanitizer only from raw HTML images, and `remarkHtmlImages` lets through raster data alone.
+// `data` reaches the sanitizer only from raw HTML images, and `remarkHtmlFragments` lets through raster data alone.
 const previewSchema = withInlineTags(withMathClasses({ ...defaultSchema, protocols: { ...defaultSchema.protocols, src: [...(defaultSchema.protocols?.src ?? []), 'mino-asset', 'data'] } }))
 
 /**
@@ -69,8 +70,9 @@ export function renderMarkdownPreview(markdown: string, assetKey?: string, capti
     .use(remarkDemoteCurrency)
     .use(headingAnchors)
     .use(blockImages, assetKey)
+    .use(remarkHtmlWrappers)
     .use(remarkInlineTags)
-    .use(remarkHtmlImages((src) => htmlImageSource(src, assetKey ?? '')))
+    .use(remarkHtmlFragments((src) => htmlImageSource(src, assetKey ?? '')))
     .use(remarkRehype)
     .use(rehypeSanitize, previewSchema)
     .use(rehypeRenderMath, math)

@@ -24,6 +24,11 @@ impl WorkspaceStore {
     fn grant(&self, token: &str) -> Result<EntryGrant, String> {
         self.0.lock().map_err(|_| "IO_ERROR")?.get(token).cloned().ok_or("OUT_OF_SCOPE".into())
     }
+
+    /// The folders open in any window; a document inside one may show images from anywhere in it.
+    pub(crate) fn roots(&self) -> Vec<PathBuf> {
+        self.0.lock().map(|map| map.iter().filter(|(token, entry)| entry.workspace == **token).map(|(_, entry)| entry.root.clone()).collect()).unwrap_or_default()
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

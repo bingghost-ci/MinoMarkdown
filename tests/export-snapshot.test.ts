@@ -51,7 +51,9 @@ describe('image manifest', () => {
     expect(localAssetPath('配图/v2_01_市场如何交换风险.png')).toBe('配图/v2_01_市场如何交换风险.png')
     expect(localAssetPath('./配图/图%20一.png')).toBe('配图/图 一.png')
     expect(localAssetPath('picture.png')).toBe('picture.png')
-    for (const path of ['../picture.png', '/tmp/picture.png', '配图/../picture.png', '配图/%2e%2e/picture.png', 'https://example.com/image.png', '配图\\picture.png']) {
+    expect(localAssetPath('../../images/a.jpg')).toBe('../../images/a.jpg')
+    expect(localAssetPath('/tmp/picture.png')).toBe('/tmp/picture.png')
+    for (const path of ['..', '../', '//host/picture.png', '../配图/../picture.png', '配图/../picture.png', '配图/%2e%2e/picture.png', 'https://example.com/image.png', '配图\\picture.png']) {
       expect(localAssetPath(path)).toBeNull()
     }
   })

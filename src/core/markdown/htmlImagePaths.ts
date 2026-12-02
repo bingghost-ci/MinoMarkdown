@@ -1,5 +1,5 @@
 import { parseGfm } from './gfm'
-import { htmlImageSources, localHtmlImagePath, parseHtmlImages } from './htmlImages'
+import { htmlImageSources, localHtmlImagePath, parseHtmlFragment } from './htmlFragments'
 
 export type HtmlImageFile = { url: string; relative: string }
 
@@ -12,7 +12,7 @@ export function htmlImageFilesIn(markdown: string): HtmlImageFile[] {
   const found = new Map<string, string>()
   const walk = (node: { type: string; value?: string; children?: unknown[] }) => {
     if (node.type === 'html' && node.value && /<img/i.test(node.value)) {
-      for (const src of htmlImageSources(parseHtmlImages(node.value) ?? [])) {
+      for (const src of htmlImageSources(parseHtmlFragment(node.value) ?? [])) {
         const relative = localHtmlImagePath(src)
         if (relative !== null && !found.has(src)) found.set(src, relative)
       }

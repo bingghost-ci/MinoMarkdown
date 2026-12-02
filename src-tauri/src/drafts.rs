@@ -279,7 +279,7 @@ fn disk_copies(mut read: impl FnMut(&DiskAsset) -> Option<DraftAsset>, disk_asse
 
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
-pub fn write_draft(app: AppHandle, window: WebviewWindow, store: State<'_, DocumentStore>, staging: State<'_, StagingStore>, claims: State<'_, DraftClaims>, draft_id: String, name: String, token: Option<String>, base_disk_revision: Option<String>, markdown: String, assets: Vec<StagedAsset>, disk_assets: Vec<DiskAsset>, retained: Vec<String>) -> Result<Vec<String>, String> {
+pub fn write_draft(app: AppHandle, window: WebviewWindow, store: State<'_, DocumentStore>, workspaces: State<'_, crate::workspace::WorkspaceStore>, staging: State<'_, StagingStore>, claims: State<'_, DraftClaims>, draft_id: String, name: String, token: Option<String>, base_disk_revision: Option<String>, markdown: String, assets: Vec<StagedAsset>, disk_assets: Vec<DiskAsset>, retained: Vec<String>) -> Result<Vec<String>, String> {
     crate::require_workspace_window(&window)?;
     if !valid_id(&draft_id) { return Err("INVALID_DRAFT".into()); }
     claims.claim(&draft_id, window.label(), window_alive(&app))?;
@@ -287,7 +287,8 @@ pub fn write_draft(app: AppHandle, window: WebviewWindow, store: State<'_, Docum
     if let Some(token) = &token {
         let room = MAX_ASSETS.saturating_sub(uploads.len() + retained.len());
         let held = uploads.iter().map(|asset| asset.bytes.len()).sum();
-        let read = |asset: &DiskAsset| Some(DraftAsset { url: asset.url.clone(), mime: asset_mime(&asset.relative)?.into(), bytes: read_granted_asset(&store, token, &asset.relative).ok()? });
+        let roots = workspaces.roots();
+        let read = |asset: &DiskAsset| Some(DraftAsset { url: asset.url.clone(), mime: asset_mime(&asset.relative)?.into(), bytes: read_granted_asset(&store, token, &asset.relative, &roots).ok()? });
         uploads.extend(disk_copies(read, disk_assets, room, held));
     }
     let target = match token { Some(token) => Some(draft_target(&store, &token)?), None => None };

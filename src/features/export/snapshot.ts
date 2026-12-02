@@ -1,5 +1,5 @@
 import { parseGfm } from '../../core/markdown/gfm'
-import { localAssetPath } from '../../core/markdown/htmlImages'
+import { localAssetPath } from '../../core/markdown/htmlFragments'
 
 export type ImageNode = { type: string; url?: string; identifier?: string; position?: { start: { offset?: number }; end: { offset?: number } }; children?: unknown[] }
 

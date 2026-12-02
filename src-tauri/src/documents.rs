@@ -950,30 +950,46 @@ pub(crate) fn display_mime(relative: &str) -> Option<&'static str> {
     asset_mime(relative).or_else(|| relative.rsplit('.').next().filter(|ext| ext.eq_ignore_ascii_case("svg")).map(|_| "image/svg+xml"))
 }
 
-/// Reads an image next to a granted document, keeping the checks of `read_scoped_asset`.
-pub(crate) fn read_granted_asset(store: &DocumentStore, token: &str, relative: &str) -> Result<Vec<u8>, String> {
-    read_scoped_asset(&store.grant(token)?, relative)
+/// Reads an image a granted document refers to, keeping the checks of `read_scoped_asset`; `roots` are the open folders.
+pub(crate) fn read_granted_asset(store: &DocumentStore, token: &str, relative: &str, roots: &[PathBuf]) -> Result<Vec<u8>, String> {
+    read_scoped_asset(&store.grant(token)?, relative, roots)
 }
 
+/// The most folders an image path may name, written relative to the document or from `/`.
+const MAX_ASSET_PARTS: usize = 32;
+
+/// The first segment of an asset URL is the grant's key, then `~N` for a path that starts N folders up, or `~`
+/// alone for an absolute one: `..` itself can't travel in a URL, which folds it away before the request is made.
 fn parse_asset_path(path: &str) -> Option<(String, String)> {
     let mut parts = path.strip_prefix('/')?.split('/');
-    let key = parts.next().filter(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))?.to_owned();
+    let first = parts.next()?;
+    let (key, lead) = match first.split_once('~') {
+        None => (first, String::new()),
+        Some((key, "")) => (key, "/".to_owned()),
+        Some((key, ups)) => {
+            let count: usize = ups.parse().ok().filter(|count: &usize| (1..=MAX_ASSET_PARTS).contains(count) && count.to_string() == ups)?;
+            (key, "../".repeat(count))
+        }
+    };
+    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
     let relative = parts.map(|part| percent_encoding::percent_decode_str(part).decode_utf8().ok().map(|text| text.into_owned())).collect::<Option<Vec<_>>>()?;
     if relative.is_empty() { return None; }
-    Some((key, relative.join("/")))
+    Some((key.to_owned(), lead + &relative.join("/")))
 }
 
-fn read_keyed_asset(store: &DocumentStore, path: &str) -> Result<(Vec<u8>, &'static str), String> {
+fn read_keyed_asset(store: &DocumentStore, path: &str, roots: &[PathBuf]) -> Result<(Vec<u8>, &'static str), String> {
     let (key, relative) = parse_asset_path(path).ok_or("OUT_OF_SCOPE")?;
     let mime = display_mime(&relative).ok_or("OUT_OF_SCOPE")?;
     let grant = store.0.lock().map_err(|_| "IO_ERROR")?.values().find(|grant| grant.asset_key == key).cloned().ok_or("OUT_OF_SCOPE")?;
-    Ok((read_scoped_asset(&grant, &relative)?, mime))
+    Ok((read_scoped_asset(&grant, &relative, roots)?, mime))
 }
 
 /// Serves `mino-asset:` image URLs. Only raster images inside a live grant's scope are returned.
 pub fn asset_response(app: &AppHandle, label: &str, path: &str) -> tauri::http::Response<Vec<u8>> {
     use tauri::{http::Response, Manager};
-    let found = if crate::is_workspace_window(label) { read_keyed_asset(&app.state::<DocumentStore>(), path).ok() } else { None };
+    let found = if crate::is_workspace_window(label) {
+        read_keyed_asset(&app.state::<DocumentStore>(), path, &app.state::<crate::workspace::WorkspaceStore>().roots()).ok()
+    } else { None };
     // Nothing served here may run script or load anything, even if it were opened as a page rather than an image.
     let builder = Response::builder().header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
@@ -983,18 +999,33 @@ pub fn asset_response(app: &AppHandle, label: &str, path: &str) -> tauri::http::
     }.unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-fn read_scoped_asset(grant: &Grant, relative: &str) -> Result<Vec<u8>, String> {
-    let parts: Vec<_> = relative.split('/').collect();
-    if parts.is_empty() || parts.len() > 8 || parts.iter().any(|part| {
+/// Reads an image the document names: a path below its folder, or one that starts with `../` or `/`. The latter
+/// two are read only inside an open folder (`roots`) that holds the document as well, so a document can reach the
+/// `images/` of its project but nothing outside what the user opened. The path is resolved by name, never through
+/// a link: every folder on the way is opened without following one.
+fn read_scoped_asset(grant: &Grant, relative: &str, roots: &[PathBuf]) -> Result<Vec<u8>, String> {
+    let parent = grant.path.parent().ok_or("INVALID_PATH")?;
+    let (mut target, mut rest) = match relative.strip_prefix('/') { Some(rest) => (PathBuf::from("/"), rest), None => (parent.to_path_buf(), relative) };
+    while let Some(next) = rest.strip_prefix("../") {
+        if !target.pop() { return Err("OUT_OF_SCOPE".into()); }
+        rest = next;
+    }
+    let parts: Vec<_> = rest.split('/').collect();
+    if parts.len() > MAX_ASSET_PARTS || parts.iter().any(|part| {
         part.is_empty() || *part == "." || *part == ".." || part.contains(['\\', '\0', ':'])
     }) { return Err("OUT_OF_SCOPE".into()); }
-    let parent = grant.path.parent().ok_or("INVALID_PATH")?;
+    target.extend(&parts);
+    let base = if target.starts_with(parent) { parent } else {
+        roots.iter().find(|root| parent.starts_with(root) && target.starts_with(root)).ok_or("OUT_OF_SCOPE")?
+    };
+    let inside: Vec<&str> = target.strip_prefix(base).map_err(|_| "OUT_OF_SCOPE")?.iter().map(|part| part.to_str()).collect::<Option<_>>().ok_or("OUT_OF_SCOPE")?;
+    if inside.is_empty() { return Err("OUT_OF_SCOPE".into()); }
     #[cfg(target_os = "macos")]
-    return read_asset_from_directory(parent, &parts);
+    return read_asset_from_directory(base, &inside);
     #[cfg(not(target_os = "macos"))]
     {
-    let root = fs::canonicalize(parent).map_err(|_| "NOT_FOUND")?;
-    let target = fs::canonicalize(root.join(relative)).map_err(|_| "NOT_FOUND")?;
+    let root = fs::canonicalize(base).map_err(|_| "NOT_FOUND")?;
+    let target = fs::canonicalize(root.join(inside.join("/"))).map_err(|_| "NOT_FOUND")?;
     if !target.starts_with(&root) { return Err("OUT_OF_SCOPE".into()); }
     let meta = fs::metadata(&target).map_err(|_| "NOT_FOUND")?;
     if !meta.is_file() || meta.len() as usize > MAX_IMAGE { return Err("IMAGE_TOO_LARGE".into()); }
@@ -1189,13 +1220,13 @@ mod tests {
         let store = DocumentStore::default();
         let key = random_key().unwrap();
         store.0.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
-        let (bytes, mime) = read_keyed_asset(&store, &format!("/{key}/assets/%E5%9B%BE%201.png")).unwrap();
+        let (bytes, mime) = read_keyed_asset(&store, &format!("/{key}/assets/%E5%9B%BE%201.png"), &[]).unwrap();
         assert_eq!((bytes.as_slice(), mime), (b"pixels".as_slice(), "image/png"));
-        assert!(read_keyed_asset(&store, &format!("/{key}/assets/page.html")).is_err());
-        assert!(read_keyed_asset(&store, &format!("/{key}/assets/../outside.png")).is_err());
-        assert!(read_keyed_asset(&store, &format!("/{key}/assets%2F..%2Foutside.png")).is_err());
-        assert!(read_keyed_asset(&store, &format!("/{}/assets/%E5%9B%BE%201.png", "0".repeat(32))).is_err());
-        assert!(read_keyed_asset(&store, "/doc-1/assets/%E5%9B%BE%201.png").is_err());
+        assert!(read_keyed_asset(&store, &format!("/{key}/assets/page.html"), &[]).is_err());
+        assert!(read_keyed_asset(&store, &format!("/{key}/assets/../outside.png"), &[]).is_err());
+        assert!(read_keyed_asset(&store, &format!("/{key}/assets%2F..%2Foutside.png"), &[]).is_err());
+        assert!(read_keyed_asset(&store, &format!("/{}/assets/%E5%9B%BE%201.png", "0".repeat(32)), &[]).is_err());
+        assert!(read_keyed_asset(&store, "/doc-1/assets/%E5%9B%BE%201.png", &[]).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1207,7 +1238,7 @@ mod tests {
         let store = DocumentStore::default();
         let key = random_key().unwrap();
         store.0.lock().unwrap().insert("doc-1".into(), Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: key.clone(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 });
-        let (_, mime) = read_keyed_asset(&store, &format!("/{key}/images/modules.svg")).unwrap();
+        let (_, mime) = read_keyed_asset(&store, &format!("/{key}/images/modules.svg"), &[]).unwrap();
         assert_eq!(mime, "image/svg+xml");
         assert_eq!(asset_mime("images/modules.svg"), None);
         fs::remove_dir_all(dir).unwrap();
@@ -1508,6 +1539,37 @@ mod tests {
     }
 
     #[test]
+    fn images_up_the_tree_or_absolute_are_read_only_inside_an_open_folder() {
+        let dir = sample_dir();
+        fs::create_dir_all(dir.join("posts/2024-08")).unwrap();
+        fs::create_dir(dir.join("images")).unwrap();
+        fs::write(dir.join("images/a.png"), b"shared").unwrap();
+        fs::write(dir.join("posts/2024-08/b.png"), b"beside").unwrap();
+        let grant = Grant { holder: None, observed: None, path: dir.join("posts/2024-08/note.md"), revision: String::new(), stamp: None, asset_key: String::new(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 };
+        let absolute = format!("{}/images/a.png", dir.display());
+        assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &[]).err().as_deref(), Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, &absolute, &[]).err().as_deref(), Some("OUT_OF_SCOPE"));
+        let roots = [dir.clone()];
+        assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &roots).unwrap(), b"shared");
+        assert_eq!(read_scoped_asset(&grant, &absolute, &roots).unwrap(), b"shared");
+        assert_eq!(read_scoped_asset(&grant, &format!("{}/posts/2024-08/b.png", dir.display()), &[]).unwrap(), b"beside");
+        assert_eq!(read_scoped_asset(&grant, "../../../outside.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "../../images/../images/a.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
+        // An open folder that does not hold the document lends it nothing.
+        assert_eq!(read_scoped_asset(&grant, "../../images/a.png", &[dir.join("images")]).err().as_deref(), Some("OUT_OF_SCOPE"));
+        std::os::unix::fs::symlink(dir.join("images"), dir.join("posts/linked")).unwrap();
+        assert_eq!(read_scoped_asset(&grant, "../linked/a.png", &roots).err().as_deref(), Some("OUT_OF_SCOPE"));
+        let store = DocumentStore::default();
+        let key = random_key().unwrap();
+        store.0.lock().unwrap().insert("doc-1".into(), Grant { asset_key: key.clone(), ..grant });
+        assert_eq!(read_keyed_asset(&store, &format!("/{key}~2/images/a.png"), &roots).unwrap().0, b"shared");
+        let encoded = absolute.split('/').skip(1).map(|part| percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC).to_string()).collect::<Vec<_>>().join("/");
+        assert_eq!(read_keyed_asset(&store, &format!("/{key}~/{encoded}"), &roots).unwrap().0, b"shared");
+        for bad in ["~0", "~02", "~x", "~-1"] { assert!(read_keyed_asset(&store, &format!("/{key}{bad}/images/a.png"), &roots).is_err(), "{bad}"); }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn asset_reader_rejects_traversal_and_symlink_but_reads_local_image() {
         let dir = sample_dir();
         fs::create_dir(dir.join("assets")).unwrap();
@@ -1515,23 +1577,23 @@ mod tests {
         fs::write(dir.join("outside.png"), b"outside").unwrap();
         std::os::unix::fs::symlink(dir.join("outside.png"), dir.join("assets/link.png")).unwrap();
         let grant = Grant { holder: None, observed: None, path: dir.join("note.md"), revision: String::new(), stamp: None, asset_key: String::new(), kind: DocumentKind::Markdown, encoding: TextEncoding::UTF8 };
-        assert_eq!(read_scoped_asset(&grant,"assets/good.png").unwrap(),b"safe bytes");
-        assert_eq!(read_scoped_asset(&grant,"assets/../outside.png").err().as_deref(),Some("OUT_OF_SCOPE"));
-        assert_eq!(read_scoped_asset(&grant,"assets/nested/good.png").err().as_deref(),Some("NOT_FOUND"));
+        assert_eq!(read_scoped_asset(&grant, "assets/good.png", &[]).unwrap(),b"safe bytes");
+        assert_eq!(read_scoped_asset(&grant, "assets/../outside.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "assets/nested/good.png", &[]).err().as_deref(),Some("NOT_FOUND"));
         fs::create_dir(dir.join("配图")).unwrap();
         fs::write(dir.join("配图/市场.png"), b"local image").unwrap();
-        assert_eq!(read_scoped_asset(&grant,"配图/市场.png").unwrap(),b"local image");
-        assert_eq!(read_scoped_asset(&grant,"./配图/市场.png").err().as_deref(),Some("OUT_OF_SCOPE"));
-        assert_eq!(read_scoped_asset(&grant,"配图//市场.png").err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "配图/市场.png", &[]).unwrap(),b"local image");
+        assert_eq!(read_scoped_asset(&grant, "./配图/市场.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "配图//市场.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         std::os::unix::fs::symlink(dir.join("assets"), dir.join("linked-images")).unwrap();
-        assert_eq!(read_scoped_asset(&grant,"linked-images/good.png").err().as_deref(),Some("OUT_OF_SCOPE"));
-        assert_eq!(read_scoped_asset(&grant,"assets/link.png").err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "linked-images/good.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "assets/link.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         let large = fs::File::create(dir.join("assets/large.png")).unwrap();
         large.set_len(MAX_IMAGE as u64 + 1).unwrap();
-        assert_eq!(read_scoped_asset(&grant,"assets/large.png").err().as_deref(),Some("IMAGE_TOO_LARGE"));
+        assert_eq!(read_scoped_asset(&grant, "assets/large.png", &[]).err().as_deref(),Some("IMAGE_TOO_LARGE"));
         fs::rename(dir.join("assets"), dir.join("real-assets")).unwrap();
         std::os::unix::fs::symlink(dir.join("real-assets"), dir.join("assets")).unwrap();
-        assert_eq!(read_scoped_asset(&grant,"assets/good.png").err().as_deref(),Some("OUT_OF_SCOPE"));
+        assert_eq!(read_scoped_asset(&grant, "assets/good.png", &[]).err().as_deref(),Some("OUT_OF_SCOPE"));
         fs::remove_dir_all(dir).unwrap();
     }
 

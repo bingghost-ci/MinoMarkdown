@@ -15,12 +15,13 @@ import { rehypeFigures } from '../../core/markdown/figures'
 import { rehypeAlerts } from '../../core/markdown/alerts'
 import { rehypeToc } from '../../core/markdown/toc'
 import { remarkInlineTags, withInlineTags } from '../../core/markdown/inlineTags'
+import { remarkHtmlWrappers } from '../../core/markdown/htmlWrappers'
 import { rehypeNumericColumns } from '../../core/markdown/numericColumns'
 import { loadCodeParsers, rehypeCodeLabels, rehypeHighlightCode } from '../../core/markdown/highlight'
 import { base64 } from './appAssets'
 import { collectImageNodes, type ImageNode } from './snapshot'
 import { escapeHtml } from '../text/textDocument'
-import { htmlImageSources, isInlineImageData, parseHtmlImages, remarkHtmlImages } from '../../core/markdown/htmlImages'
+import { htmlImageSources, isInlineImageData, parseHtmlFragment, remarkHtmlFragments } from '../../core/markdown/htmlFragments'
 
 export type ResolvedImage = { bytes: Uint8Array; mime: string }
 export type ImageResolver = (url: string) => Promise<ResolvedImage | null>
@@ -76,8 +77,8 @@ function embedImages(resolveImage: ImageResolver) {
       const definition = definitions.get(id)
       if (definition) embed(definition)
     }
-    // Raw HTML that is only layout around images is exported as those images, each file read once. One that is
-    // missing shows its alt text, as in the editor, rather than stopping the export.
+    // Raw HTML in the known subset is exported drawn, its images each read once. One that is missing shows its alt
+    // text, as in the editor, rather than stopping the export.
     const htmlValues: string[] = []
     const collectHtml = (node: Node & { value?: string }) => {
       if (node.type === 'html' && node.value && /<img/i.test(node.value)) htmlValues.push(node.value)
@@ -86,7 +87,7 @@ function embedImages(resolveImage: ImageResolver) {
     collectHtml(tree as never)
     const embedded = new Map<string, string | null>()
     for (const value of htmlValues) {
-      for (const src of htmlImageSources(parseHtmlImages(value) ?? [])) {
+      for (const src of htmlImageSources(parseHtmlFragment(value) ?? [])) {
         if (embedded.has(src)) continue
         if (isInlineImageData(src)) { embedded.set(src, src); continue }
         embedded.set(src, null)
@@ -100,7 +101,7 @@ function embedImages(resolveImage: ImageResolver) {
       }
     }
     await Promise.all(tasks)
-    if (htmlValues.length) remarkHtmlImages((src) => embedded.get(src) ?? null)()(tree as never)
+    remarkHtmlFragments((src) => embedded.get(src) ?? null)()(tree as never)
   }
 }
 
@@ -158,8 +159,10 @@ export async function renderExport(markdown: string, title: string, resolveImage
     .use(remarkGfm, GFM_OPTIONS)
     .use(remarkMath)
     .use(remarkDemoteCurrency)
-    .use(embedImages(resolveImage))
+    // Pairs of tags are matched up before `embedImages` draws the raw HTML fragments that are left.
+    .use(remarkHtmlWrappers)
     .use(remarkInlineTags)
+    .use(embedImages(resolveImage))
     .use(countRawHtml(report))
     .use(remarkRehype)
     .use(rehypeSanitize, withInlineTags(withMathClasses({ ...defaultSchema, protocols: { ...defaultSchema.protocols, src: ['data'] } })))

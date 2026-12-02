@@ -153,6 +153,8 @@ export function documentElementCss(root: string): string {
     `${r} > p{text-indent:var(--doc-indent)}`,
     `${r} h1,${r} h2,${r} h3,${r} h4,${r} h5,${r} h6{color:var(--heading);font-family:var(--doc-font);font-weight:var(--strong-weight,700);line-height:1.35;text-align:left;text-indent:0;text-wrap:balance;break-after:avoid}`,
     `${r} h1,${r} h2{color:var(--title);font-weight:600}`,
+    // Blocks between `<div align="center">` and `</div>` (core/markdown/htmlWrappers.ts): a class in the editor, a `div` in the preview.
+    ...(['left', 'center', 'right'] as const).map((side) => `${r} :is(.mino-align-${side},div[align=${side}]),${r} div[align=${side}] > :is(p,h1,h2,h3,h4,h5,h6){text-align:${side};text-indent:0}`),
     `${r} h1{font-size:1.9em;margin:.2em 0 .9em}${r} h2{font-size:1.5em;margin:1.7em 0 .6em}${r} h3{font-size:1.25em;margin:1.4em 0 .5em}${r} h4{font-size:1.1em;margin:1.2em 0 .4em}${r} h5{font-size:1em;margin:1.1em 0 .4em}${r} h6{font-size:.9em;margin:1em 0 .4em;color:var(--secondary)}`,
     `${r} a{color:var(--link);text-decoration:underline 1px;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,var(--link) 55%,transparent)}`,
     // On a night paper 700 blooms, so bold is a step lighter in weight and a step brighter in ink (T129).
@@ -237,6 +239,8 @@ export function documentImageCss(root = DOC_ROOT): string {
   return [
     `${r} img{display:block;max-width:100%;height:auto;margin:1.2em auto;border-radius:3px;padding:var(--image-padding);background:var(--image-bg);border:var(--image-border);box-shadow:var(--image-shadow);filter:var(--image-filter,none);box-sizing:border-box;break-inside:avoid}`,
     `${r} figure.mino-figure{margin:1.4em 0;text-align:center;text-indent:0;break-inside:avoid}${r} figure.mino-figure img{margin:0 auto}`,
+    // Badges and logos in a row, as READMEs write them (`<a><img></a>`, `<p align="center"><img> <img></p>`), stay on their line.
+    `${r} :is(a,span,td,th,summary,[align]) > img{display:inline-block;margin:0 .15em;padding:0;border:0;border-radius:0;box-shadow:none;background:none;vertical-align:middle}`,
     `${r} figure.mino-figure figcaption{margin-top:.6em;color:var(--secondary);font-size:.86em;line-height:1.5}`,
   ].join('\n')
 }

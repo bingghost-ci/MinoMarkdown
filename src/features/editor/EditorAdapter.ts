@@ -18,11 +18,12 @@ import { rewriteImageUrls } from '../export/snapshot'
 import { rewriteImageUrlsAsync } from '../../core/markdown/analysisClient'
 import { safeTextHandler } from './markdownStringify'
 import { literalLinkHandler, withLiteralLinks } from './literalLinks'
-import { renderHtmlImages } from './htmlImages'
+import { htmlNodeView } from './htmlFragments'
 import { renderMermaidPreview } from '../diagrams/mermaid'
 import { remarkDemoteCurrencyPlugin } from './mathEditor'
 import { numericColumnsPlugin } from './numericColumns'
 import { alertsPlugin } from './alerts'
+import { htmlLayoutPlugin } from './htmlLayout'
 import { focusPlugin } from './focus'
 import { CREPE_INLINE_MATH_RULE, STRICT_INLINE_MATH_RULE } from '../../core/markdown/math'
 import { GFM_OPTIONS } from '../../core/markdown/gfm'
@@ -125,24 +126,10 @@ export class EditorAdapter {
     })
     this.crepe.editor.use(remarkDemoteCurrencyPlugin).config((ctx) => {
       ctx.set(remarkGFMPlugin.options.key, GFM_OPTIONS)
-      ctx.update(prosePluginsCtx, (plugins) => plugins.concat(findPlugin, numericColumnsPlugin, alertsPlugin, focusPlugin, proseKeymap({ 'Alt-ArrowUp': moveBlock(-1), 'Alt-ArrowDown': moveBlock(1), 'Mod-Shift-d': duplicateBlock })))
+      ctx.update(prosePluginsCtx, (plugins) => plugins.concat(findPlugin, numericColumnsPlugin, alertsPlugin, htmlLayoutPlugin, focusPlugin, proseKeymap({ 'Alt-ArrowUp': moveBlock(-1), 'Alt-ArrowDown': moveBlock(1), 'Mod-Shift-d': duplicateBlock })))
       ctx.update(linkSchema.key, withLiteralLinks)
-      // Raw HTML that is only layout around images (`<p align="center"><img …></p>`) is drawn as those images; the
-      // node keeps its source untouched, so saving writes it back byte for byte.
-      ctx.update(nodeViewCtx, (views) => views.concat([['html', (node) => {
-        const value = String(node.attrs.value ?? '')
-        const drawn = renderHtmlImages(value, assetKeyOf())
-        const dom = document.createElement('span')
-        dom.dataset.type = 'html'
-        dom.dataset.value = value
-        // Anything else shows its source, as Milkdown's own rendering does.
-        if (!drawn) { dom.textContent = value; return { dom } }
-        dom.contentEditable = 'false'
-        dom.className = 'mino-html'
-        dom.title = value
-        dom.append(drawn)
-        return { dom, ignoreMutation: () => true }
-      }]]))
+      // Raw HTML in a known subset is drawn (see htmlFragments.ts); the node keeps its source untouched.
+      ctx.update(nodeViewCtx, (views) => views.concat([['html', (node) => htmlNodeView(String(node.attrs.value ?? ''), assetKeyOf())]]))
       ctx.update(remarkStringifyOptionsCtx, (options) => ({
         ...options,
         handlers: { ...options.handlers, text: safeTextHandler, link: literalLinkHandler },
