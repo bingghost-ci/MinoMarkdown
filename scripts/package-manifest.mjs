@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { project, releaseApp as app, sha256 } from './common.mjs'
@@ -22,10 +22,19 @@ async function appFiles(directory, prefix = '') {
   return files.sort()
 }
 
+/** Who signed the app, as codesign reports it: the local certificate, or ad hoc. Not notarized either way. */
+function signingOf(path) {
+  const { stderr } = spawnSync('codesign', ['-dvv', path], { encoding: 'utf8' })
+  const authority = /^Authority=(.+)$/m.exec(stderr ?? '')?.[1]
+  return authority ? `signed with the local certificate "${authority}"; not notarized` : 'ad-hoc signature; not notarized'
+}
+
 async function inspect() {
   const executable = 'Contents/MacOS/mino-markdown'
   const plist = 'Contents/Info.plist'
   const icon = 'Contents/Resources/icon.icns'
+  // Present when build.sh signed the app with a certificate of this Mac; an ad-hoc signature lives in the executable.
+  const sealed = 'Contents/_CodeSignature/CodeResources'
   const [binaryBytes, plistBytes, iconBytes, zipBytes, npmLock, cargoLock] = await Promise.all([
     readFile(appFile(executable)), readFile(appFile(plist)), readFile(appFile(icon)), readFile(zipFile),
     readFile(resolve(project, 'package-lock.json')), readFile(resolve(project, 'src-tauri/Cargo.lock')),
@@ -40,7 +49,7 @@ async function inspect() {
     .filter((entry) => entry.startsWith('Mino.app/') && !entry.endsWith('/') && !entry.split('/').some((part) => part.startsWith('._')))
     .map((entry) => entry.slice('Mino.app/'.length)).sort()
   if (JSON.stringify(payloadFiles) !== JSON.stringify(archivedFiles) ||
-      JSON.stringify(payloadFiles) !== JSON.stringify([executable, plist, icon].sort())) {
+      JSON.stringify(payloadFiles) !== JSON.stringify([executable, plist, icon, ...payloadFiles.filter((file) => file === sealed)].sort())) {
     throw new Error('Bundle regular-file list differs from the ZIP or expected payload')
   }
   const archivedBinary = execFileSync('unzip', ['-p', zipFile, `Mino.app/${executable}`], { maxBuffer: binaryBytes.length + 1024 * 1024 })
@@ -54,7 +63,7 @@ async function inspect() {
   }
   return {
     schemaVersion: 1, version, architecture, minimumSystemVersion,
-    signing: 'built with --no-sign; installation and codesign verification PENDING',
+    signing: signingOf(resolve(project, app)),
     app: { path: app, kib: Number(command('du', ['-sk', resolve(project, app)]).split(/\s+/)[0]), payloadFiles,
       executableSha256: sha256(binaryBytes), infoPlistSha256: sha256(plistBytes), iconSha256: sha256(iconBytes) },
     archive: { path: zip, bytes: zipBytes.length, sha256: sha256(zipBytes),

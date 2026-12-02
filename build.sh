@@ -42,6 +42,26 @@ esac
 [ -z "$(find "$app" -name '*.dSYM' -print -quit)" ] || die 'The app bundle contains a dSYM.'
 [ -z "$(find "$project_dir/dist" -name '*.map' -print -quit)" ] || die 'dist contains source maps, which would ship inside the app.'
 log_ok 'No debug symbols or source maps in the release package'
+# A build signed ad hoc is a new program to the keychain every time, so macOS asks again for the AI key it holds.
+# Signed with a certificate of this Mac, the app keeps one identity across builds. JARVIS_CODESIGN_DIR names the folder
+# that holds it (jarvis-codesign.crt, .p12 and .p12.password); it is imported into the login keychain when missing.
+sign_dir=${JARVIS_CODESIGN_DIR:-}
+if [ -n "$sign_dir" ]; then
+  for file in jarvis-codesign.crt jarvis-codesign.p12 jarvis-codesign.p12.password; do
+    [ -f "$sign_dir/$file" ] || die "JARVIS_CODESIGN_DIR has no $file: $sign_dir"
+  done
+  identity=$(openssl x509 -in "$sign_dir/jarvis-codesign.crt" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+  if ! security find-identity -p codesigning | grep -q "$identity"; then
+    security import "$sign_dir/jarvis-codesign.p12" -k "$HOME/Library/Keychains/login.keychain-db" \
+      -P "$(cat "$sign_dir/jarvis-codesign.p12.password")" -T /usr/bin/codesign >/dev/null || die 'Importing the signing certificate failed.'
+    log_ok "Imported the signing certificate from $sign_dir"
+  fi
+  codesign --force --sign "$identity" "$app" || die 'Signing failed.'
+  codesign --verify --strict "$app" || die 'The signature does not verify.'
+  log_ok "Signed with the certificate in $sign_dir"
+else
+  log_warn 'JARVIS_CODESIGN_DIR is not set; the app keeps its ad-hoc signature'
+fi
 if dsym_matches "$binary" "$dsym"; then log_ok "Symbols match the executable: $dsym"; else log_warn "No matching dSYM at $dsym"; fi
 [ -n "$(find "$sourcemap_dir" -name '*.map' -print -quit 2>/dev/null)" ] && log_ok "Source maps: $sourcemap_dir" || log_warn "No source maps at $sourcemap_dir"
 
