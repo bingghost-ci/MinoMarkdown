@@ -1,13 +1,13 @@
 import { memo, useRef, useState } from 'react'
 import type { DocumentWorkspace } from '../useDocumentWorkspace'
 import { pick } from '../stable'
-import { ChevronDown, ChevronRight, FilePlus2, FolderOpen, FileText, Folder, FolderPlus, MoreHorizontal, Pencil, RefreshCw, Trash2, X, PanelLeftClose } from 'lucide-react'
+import { ChevronDown, ChevronRight, FilePlus2, FolderOpen, FileText, Folder, FolderPlus, MoreHorizontal, Pencil, RefreshCw, TextCursorInput, Trash2, X, PanelLeftClose } from 'lucide-react'
 import { PaneResizer } from './PaneResizer'
 import { PANE_MAX, SIDEBAR_MIN } from '../readingSettings'
 import type { WorkspaceEntry } from '../useDocumentWorkspace'
 import { translateStatus } from '../i18n'
 
-const fileSidebarKeys = ['openEntryMenu', 'openRootMenu', 'openSearchHit', 'runWorkspaceSearch', 'searchQuery', 'searchState', 'setSearchQuery', 'chooseWorkspace', 'closeWorkspace', 'createEntry', 'desktop', 'activeEntryToken', 'loadChildren', 'moveEntry', 'newEntryName', 'newEntryType', 'openWorkspaceEntry', 'renameEntry', 'renameName', 'renaming', 'selectedEntry', 'setNewEntryName', 'setNewEntryType', 'setRenameName', 'setRenaming', 'setSelectedDirectory', 'selectedDirectory', 'setSelectedEntry', 'updateSettings', 'settings', 'sidebarOpen', 't', 'toggleDirectory', 'trashEntry', 'tree', 'workspaces'] as const satisfies readonly (keyof DocumentWorkspace)[]
+const fileSidebarKeys = ['openEntryMenu', 'openRootMenu', 'openSearchHit', 'runWorkspaceSearch', 'searchQuery', 'searchState', 'setSearchQuery', 'chooseWorkspace', 'closeWorkspace', 'createEntry', 'desktop', 'activeEntryToken', 'loadChildren', 'moveEntry', 'newEntryName', 'newEntryType', 'openPath', 'openWorkspaceEntry', 'renameEntry', 'renameName', 'renaming', 'selectedEntry', 'setNewEntryName', 'setNewEntryType', 'setRenameName', 'setRenaming', 'setSelectedDirectory', 'selectedDirectory', 'setSelectedEntry', 'updateSettings', 'settings', 'sidebarOpen', 't', 'toggleDirectory', 'trashEntry', 'tree', 'workspaces'] as const satisfies readonly (keyof DocumentWorkspace)[]
 
 /** Renders again only when something it reads changes, not on every render of the app (T95). */
 export function FileSidebar({ workspace }: { workspace: DocumentWorkspace }) {
@@ -15,7 +15,7 @@ export function FileSidebar({ workspace }: { workspace: DocumentWorkspace }) {
 }
 
 const FileSidebarView = memo(function FileSidebarView(w: Pick<DocumentWorkspace, (typeof fileSidebarKeys)[number]>) {
-  const { openEntryMenu, openRootMenu, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, chooseWorkspace, closeWorkspace, createEntry, desktop, activeEntryToken, loadChildren, moveEntry, newEntryName, newEntryType, openWorkspaceEntry, renameEntry, renameName, renaming, selectedEntry, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, selectedDirectory, setSelectedEntry, settings, sidebarOpen, t, toggleDirectory, trashEntry, tree, workspaces } = w
+  const { openEntryMenu, openRootMenu, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, chooseWorkspace, closeWorkspace, createEntry, desktop, activeEntryToken, loadChildren, moveEntry, newEntryName, newEntryType, openPath, openWorkspaceEntry, renameEntry, renameName, renaming, selectedEntry, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, selectedDirectory, setSelectedEntry, settings, sidebarOpen, t, toggleDirectory, trashEntry, tree, workspaces } = w
   // Dragging an entry onto a folder or an open folder's header moves it there (T109). Pointer events, not HTML
   // drag and drop, which the window hands to Finder-style file drops. A drop on a file means its folder.
   type Drag = { entry: WorkspaceEntry & { parentToken: string }; x: number; y: number; active: boolean }
@@ -106,8 +106,8 @@ const FileSidebarView = memo(function FileSidebarView(w: Pick<DocumentWorkspace,
   return <>
         {sidebarOpen && <aside id="document-sidebar" className="document-sidebar" aria-label={t('文件浏览器')} style={{ width: settings.sidebarWidth }}>
           <PaneResizer edge="right" width={settings.sidebarWidth} min={SIDEBAR_MIN} max={PANE_MAX} fallback={230} label={t('调整文件栏宽度')} onCommit={(sidebarWidth) => w.updateSettings({ sidebarWidth })} />
-          <div className="sidebar-heading" data-tauri-drag-region><h2 data-tauri-drag-region>{t('文件')}</h2>{workspaces.length > 0 && <button type="button" className="icon-button" title={t('再打开一个文件夹')} aria-label={t('再打开一个文件夹')} onClick={() => void chooseWorkspace()} disabled={!desktop}><FolderOpen aria-hidden="true" /></button>}<button type="button" className="icon-button" title={t('隐藏文件栏')} aria-label={t('隐藏文件栏')} onClick={() => w.updateSettings({ showSidebar: false })}><PanelLeftClose aria-hidden="true" /></button></div>
-          {workspaces.length === 0 && <div className="sidebar-open"><button type="button" onClick={() => void chooseWorkspace()} disabled={!desktop}>{t('打开文件夹')}</button></div>}
+          <div className="sidebar-heading" data-tauri-drag-region><h2 data-tauri-drag-region>{t('文件')}</h2>{workspaces.length > 0 && <button type="button" className="icon-button" title={t('再打开一个文件夹')} aria-label={t('再打开一个文件夹')} onClick={() => void chooseWorkspace()} disabled={!desktop}><FolderOpen aria-hidden="true" /></button>}{workspaces.length > 0 && <button type="button" className="icon-button" title={t('打开路径')} aria-label={t('打开路径')} onClick={() => void openPath()} disabled={!desktop}><TextCursorInput aria-hidden="true" /></button>}<button type="button" className="icon-button" title={t('隐藏文件栏')} aria-label={t('隐藏文件栏')} onClick={() => w.updateSettings({ showSidebar: false })}><PanelLeftClose aria-hidden="true" /></button></div>
+          {workspaces.length === 0 && <div className="sidebar-open"><button type="button" onClick={() => void chooseWorkspace()} disabled={!desktop}>{t('打开文件夹')}</button><button type="button" onClick={() => void openPath()} disabled={!desktop}>{t('打开路径')}</button></div>}
           {workspaces.length > 0 && <>
             <div className="workspace-search" role="search"><input type="search" aria-label={t('搜索文件夹')} placeholder={t('搜索文件夹')} value={searchQuery}
               onChange={(event) => { setSearchQuery(event.target.value); if (!(event.nativeEvent as InputEvent).isComposing) runWorkspaceSearch(event.target.value) }}

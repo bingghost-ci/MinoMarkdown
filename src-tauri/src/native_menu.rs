@@ -11,6 +11,7 @@ pub fn label(id: &str, english: bool) -> &'static str {
         ("new-window", true) => "New Window", ("new-window", false) => "新建窗口",
         ("open", true) => "Open File…", ("open", false) => "打开文件…",
         ("open-folder", true) => "Open Folder…", ("open-folder", false) => "打开文件夹…",
+        ("open-path", true) => "Open Path…", ("open-path", false) => "打开路径…",
         ("save", true) => "Save", ("save", false) => "保存",
         ("save-as", true) => "Save As…", ("save-as", false) => "另存为…",
         ("recover-drafts", true) => "Recover Drafts…", ("recover-drafts", false) => "恢复草稿…",
@@ -109,6 +110,7 @@ pub const MENU_ITEMS: &[(&str, Option<&str>)] = &[
     ("new-window", Some("Cmd+Shift+N")),
     ("open", Some("Cmd+O")),
     ("open-folder", Some("Cmd+Shift+O")),
+    ("open-path", Some("Cmd+Alt+O")),
     ("save", Some("Cmd+S")),
     ("save-as", Some("Cmd+Shift+S")),
     ("recover-drafts", None),
@@ -348,7 +350,7 @@ mod tests {
     fn menu_items_follow_the_kind_of_document() {
         for (id, _) in MENU_ITEMS { assert!(enabled_for(id, "markdown"), "{id}"); }
         for id in ["save", "save-as", "export-md", "export-text", "export-pdf", "export-html", "print", "toggle-source", "toggle-reading", "format", "format-bold", "transform-upper"] { assert!(!enabled_for(id, "pdf"), "{id}"); }
-        for id in ["new", "open", "open-folder", "close-tab", "find", "zoom-in", "zoom-out", "zoom-reset", "view-outline", "view-sidebar", "preferences", "quit", "new-window", "recover-drafts"] { for kind in ["pdf", "text", "code"] { assert!(enabled_for(id, kind), "{id} {kind}"); } }
+        for id in ["new", "open", "open-folder", "open-path", "close-tab", "find", "zoom-in", "zoom-out", "zoom-reset", "view-outline", "view-sidebar", "preferences", "quit", "new-window", "recover-drafts"] { for kind in ["pdf", "text", "code"] { assert!(enabled_for(id, kind), "{id} {kind}"); } }
         for kind in ["text", "code"] {
             for id in ["save", "save-as", "export-pdf", "export-html", "print", "toggle-reading"] { assert!(enabled_for(id, kind), "{id} {kind}"); }
             for id in ["export-md", "export-text", "toggle-source", "format", "format-heading1", "format-link", "transform", "transform-lower"] { assert!(!enabled_for(id, kind), "{id} {kind}"); }

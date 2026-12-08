@@ -5,6 +5,7 @@ mod markdown_images;
 mod workspace;
 mod snapshots;
 mod open_intents;
+mod open_path;
 mod recent;
 mod settings;
 mod staging;
@@ -106,6 +107,7 @@ pub fn run() {
                             &native_menu::item(app, "new-window", english)?,
                             &native_menu::item(app, "open", english)?,
                             &native_menu::item(app, "open-folder", english)?,
+                            &native_menu::item(app, "open-path", english)?,
                             &recent_menu,
                             &PredefinedMenuItem::separator(app)?,
                             &native_menu::item(app, "save", english)?,
@@ -292,6 +294,7 @@ pub fn run() {
             open_intents::open_intent_workspace,
             open_intents::read_intent_image,
             open_intents::discard_open_intent,
+            open_path::open_path,
             recent::remember_recent_document,
             recent::remember_recent_workspace,
             recent::choose_recent_file,

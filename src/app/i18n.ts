@@ -259,7 +259,7 @@ const english: Record<string, string> = {
   '搜索文件夹': 'Search Folder', '搜索结果': 'Search Results', '正在搜索…': 'Searching…', '没有找到匹配内容': 'No matches', '结果过多，只显示前 500 条': 'Too many results. Showing the first 500.', '部分文件因过大、编码或权限被跳过': 'Some files were skipped because of size, encoding or permissions.',
   '恢复上次打开的文档': 'Reopen Last Documents', '启动时重新打开主窗口上次的标签；未保存的新文档仍从恢复草稿找回': 'Reopens the main window\'s tabs at launch. Unsaved new documents are still found in recovered drafts.', '已选': 'Selected', '字': 'words',
   '文档大纲': 'Outline', '显示大纲': 'Show Outline', '隐藏大纲': 'Hide Outline', '当前文档没有标题': 'This document has no headings',
-  '新建文档': 'New Document', '打开文件夹': 'Open Folder', '打开文件': 'Open File', '新建': 'New', '保存': 'Save', '另存为': 'Save As',
+  '新建文档': 'New Document', '打开文件夹': 'Open Folder', '打开路径': 'Open Path', '打开文件': 'Open File', '新建': 'New', '保存': 'Save', '另存为': 'Save As',
   '隐藏文件栏': 'Hide Sidebar', '显示文件栏': 'Show Sidebar', '文档操作': 'File Actions', '文档更多操作': 'More File Actions',
   '源码模式': 'Source Mode', '可视化模式': 'Visual Mode', '导出 HTML': 'Export HTML', '导出 PDF': 'Export PDF', '打印': 'Print',
   '文档视图': 'Document View', '编辑源码': 'Edit Source', 'Markdown 预览': 'Markdown Preview',

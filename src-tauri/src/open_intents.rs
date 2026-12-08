@@ -30,29 +30,34 @@ fn kind_for(path: &Path) -> Option<Kind> {
 }
 /// The same table as for images beside a document, asked by extension alone.
 fn mime_for(path: &Path) -> Option<&'static str> { path.extension().and_then(|extension| extension.to_str()).and_then(crate::documents::asset_mime) }
-fn enqueue(store: &IntentStore, path: PathBuf, allow_image: bool, owner: &str) -> bool {
-    // A path can enter this queue only from a native OS open/drop event.
+/// The real path and what it is opened as.
+fn inspect(path: &Path) -> Result<(PathBuf, Kind), String> {
     // Reject a symlink at the dropped root before resolving its canonical path.
-    let Ok(metadata) = fs::symlink_metadata(&path) else { return false };
-    if metadata.file_type().is_symlink() { return false }
-    let (path, kind) = if metadata.is_dir() {
-        let Ok(canonical) = fs::canonicalize(&path) else { return false };
-        (canonical, Kind::Folder)
-    } else {
-        let Ok(validated) = validate_selected_file(&path) else { return false };
-        let Some(kind) = kind_for(&validated) else { return false };
-        (validated, kind)
-    };
+    let metadata = fs::symlink_metadata(path).map_err(|_| "NOT_FOUND")?;
+    if metadata.file_type().is_symlink() { return Err("OUT_OF_SCOPE".into()); }
+    if metadata.is_dir() { return Ok((fs::canonicalize(path).map_err(|_| "NOT_FOUND")?, Kind::Folder)); }
+    let validated = validate_selected_file(path)?;
+    let kind = kind_for(&validated).ok_or("UNSUPPORTED_FILE_TYPE")?;
+    Ok((validated, kind))
+}
+/// Holds a path for its window. A path gets here only from a native OS open or drop event, or the native path panel.
+fn hold(store: &IntentStore, path: PathBuf, kind: Kind, owner: &str) -> Result<String, String> {
+    let token = format!("intent-{}", NEXT_INTENT.fetch_add(1, Ordering::Relaxed));
+    let mut pending = store.pending.lock().map_err(|_| "IO_ERROR")?;
+    pending.retain(|_, intent| intent.at.elapsed() < MAX_INTENT_AGE);
+    pending.insert(token.clone(), Intent { path, kind, owner: owner.into(), at: Instant::now() });
+    Ok(token)
+}
+fn enqueue(store: &IntentStore, path: PathBuf, allow_image: bool, owner: &str) -> bool {
+    let Ok((path, kind)) = inspect(&path) else { return false };
     if kind == Kind::Image && !allow_image { return false }
     let Ok(mut recent) = store.recent_events.lock() else { return false };
     recent.retain(|_, at| at.elapsed() < Duration::from_secs(2));
     let event_key = (owner.to_owned(), path.clone());
     if recent.contains_key(&event_key) { return false }
     recent.insert(event_key, Instant::now());
-    let token = format!("intent-{}", NEXT_INTENT.fetch_add(1, Ordering::Relaxed));
-    let Ok(mut pending) = store.pending.lock() else { return false };
-    pending.retain(|_, intent| intent.at.elapsed() < MAX_INTENT_AGE);
-    pending.insert(token.clone(), Intent { path, kind, owner: owner.into(), at: Instant::now() });
+    let Ok(token) = hold(store, path, kind, owner) else { return false };
+    let Ok(pending) = store.pending.lock() else { return false };
     let Ok(mut queue) = store.queue.lock() else { return false };
     for tokens in queue.values_mut() { tokens.retain(|token| pending.contains_key(token)); }
     queue.retain(|_, tokens| !tokens.is_empty());
@@ -69,6 +74,16 @@ pub fn enqueue_dropped(store: &IntentStore, paths: &[PathBuf], owner: &str) -> b
     for path in paths { changed |= enqueue(store, path.clone(), true, owner); }
     changed
 }
+/// Holds a path typed in the native panel (`open_path.rs`). It goes straight to the window that asked, so it waits in
+/// no queue, and asking for the same path twice is no repeat of one event.
+pub fn enqueue_typed(store: &IntentStore, path: &Path, owner: &str) -> Result<IntentSummary, String> {
+    let (path, kind) = inspect(path)?;
+    if kind == Kind::Image { return Err("UNSUPPORTED_FILE_TYPE".into()); }
+    Ok(summary(hold(store, path.clone(), kind, owner)?, &path, kind))
+}
+fn summary(token: String, path: &Path, kind: Kind) -> IntentSummary {
+    IntentSummary { token, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), kind: match kind { Kind::Document => "document", Kind::Image => "image", Kind::Folder => "folder" } }
+}
 fn take_intent(store: &IntentStore, token: &str, owner: &str) -> Result<Intent, String> {
     let mut pending = store.pending.lock().map_err(|_| "IO_ERROR")?;
     if pending.get(token).is_none_or(|intent| intent.owner != owner) { return Err("OUT_OF_SCOPE".into()); }
@@ -81,7 +96,7 @@ pub fn take_open_intents(window: WebviewWindow, store: State<'_, IntentStore>) -
     crate::require_workspace_window(&window)?;
     let tokens = store.queue.lock().map_err(|_| "IO_ERROR")?.remove(window.label()).unwrap_or_default();
     let map = store.pending.lock().map_err(|_| "IO_ERROR")?;
-    Ok(tokens.into_iter().filter_map(|token| map.get(&token).filter(|intent| intent.at.elapsed() < MAX_INTENT_AGE).map(|intent| IntentSummary { name: intent.path.file_name().unwrap_or_default().to_string_lossy().into_owned(), kind: match intent.kind { Kind::Document => "document", Kind::Image => "image", Kind::Folder => "folder" }, token })).collect())
+    Ok(tokens.into_iter().filter_map(|token| map.get(&token).filter(|intent| intent.at.elapsed() < MAX_INTENT_AGE).map(|intent| summary(token.clone(), &intent.path, intent.kind))).collect())
 }
 #[tauri::command(async)]
 pub fn open_intent_workspace(window: WebviewWindow, intents: State<'_, IntentStore>, workspaces: State<'_, WorkspaceStore>, token: String) -> Result<WorkspaceRoot, String> {
