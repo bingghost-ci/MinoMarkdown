@@ -1,13 +1,21 @@
-import { useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, Laptop, QrCode } from 'lucide-react'
+import { lazy, Suspense, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, Laptop, ListTree, QrCode } from 'lucide-react'
+import { activeStyle } from '../../src/app/readingSettings'
+import { styleVariables } from '../../src/features/reading/css'
 import { isTauri } from '@tauri-apps/api/core'
 import { tauriReaderApi, type ReaderApi } from './api'
 import { messageFor, t } from './messages'
-import { nameOf, useReader, type Reader } from './useReader'
+import { nameOf, useReader, type Reader, type Screen } from './useReader'
+import { readingSettingsFor, usePhoneLook } from './look'
+import { Appearance } from './Appearance'
+import type { Heading } from './Reading'
+
+// The renderers (Markdown, code, PDF, diagrams) load with the first file opened.
+const Reading = lazy(() => import('./Reading'))
 
 const api: ReaderApi | null = isTauri() ? tauriReaderApi : null
 
-/** Mino Reader (T143, T144): home with the paired computers, then a computer's shared folders and their files. */
+/** Mino Reader (T143–T145): home with the paired computers, then a computer's shared folders and their files. */
 export function App() {
   if (!api) return <main className="screen"><p className="hint">{t('在同一个 Wi‑Fi 里阅读电脑上的 Mino 共享的文件夹。')}</p></main>
   return <ReaderApp api={api} />
@@ -15,19 +23,20 @@ export function App() {
 
 export function ReaderApp({ api }: { api: ReaderApi }) {
   const reader = useReader(api)
+  const phoneLook = usePhoneLook()
   const { screen } = reader
-  return <main className="screen">
+  return <main className={screen.kind === 'file' ? 'screen is-reading' : 'screen'}>
     {reader.error && <div className="error" role="alert"><p>{messageFor(reader.error)}</p>
       <div className="row">{(screen.kind === 'folder' || screen.kind === 'file') && <button type="button" onClick={reader.retry}>{t('重试')}</button>}<button type="button" onClick={reader.dismissError}>×</button></div></div>}
     {screen.kind === 'home' && <Home reader={reader} />}
     {screen.kind === 'computer' && <Computer reader={reader} id={screen.id} />}
     {screen.kind === 'folder' && <FolderView reader={reader} />}
-    {screen.kind === 'file' && <FileView reader={reader} />}
+    {screen.kind === 'file' && <FileView api={api} reader={reader} screen={screen} phoneLook={phoneLook} />}
   </main>
 }
 
-function Header({ reader, title }: { reader: Reader; title: string }) {
-  return <header className="bar"><button type="button" className="back" aria-label={t('返回')} onClick={reader.back}><ChevronLeft aria-hidden="true" /></button><h1>{title}</h1></header>
+function Header({ reader, title, children }: { reader: Reader; title: string; children?: ReactNode }) {
+  return <header className="bar"><button type="button" className="back" aria-label={t('返回')} onClick={reader.back}><ChevronLeft aria-hidden="true" /></button><h1>{title}</h1>{children}</header>
 }
 
 function Home({ reader }: { reader: Reader }) {
@@ -94,12 +103,31 @@ function FolderView({ reader }: { reader: Reader }) {
   </>
 }
 
-/** Until the reading page (T145): the file's text as it is. */
-function FileView({ reader }: { reader: Reader }) {
-  const { screen, opened } = reader
-  if (screen.kind !== 'file') return null
-  return <>
-    <Header reader={reader} title={nameOf(screen.path)} />
-    {!opened?.document ? <p className="hint" role="status">{t('读取中…')}</p> : <pre className="plain">{opened.document.text ?? ''}</pre>}
-  </>
+/**
+ * A file in the reading settings (T145): the computer's, with the phone's own changes from the “阿” panel. The
+ * screen takes the reading style's colors, so the bar sits on the page like the desktop's chrome.
+ */
+function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: Reader; screen: Extract<Screen, { kind: 'file' }>; phoneLook: ReturnType<typeof usePhoneLook> }) {
+  const { opened } = reader
+  const [headings, setHeadings] = useState<Heading[]>([])
+  const [panel, setPanel] = useState<'contents' | 'look' | null>(null)
+  const reading = reader.infos[screen.id]?.reading
+  const settings = useMemo(() => readingSettingsFor(reading ?? {}, phoneLook.look), [reading, phoneLook.look])
+  const style = activeStyle(settings, phoneLook.systemDark)
+  const document = opened?.document ?? null
+  const target = useMemo(() => document && { id: screen.id, root: screen.root.id, path: screen.path, name: nameOf(screen.path), document }, [document])
+  return <div className="reading-screen" style={styleVariables(style) as CSSProperties}>
+    <Header reader={reader} title={nameOf(screen.path)}>
+      <button type="button" className="tool" aria-label={t('目录')} disabled={headings.length === 0} onClick={() => setPanel('contents')}><ListTree aria-hidden="true" /></button>
+      <button type="button" className="tool look" aria-label={t('阅读设置')} onClick={() => setPanel('look')}>{t('阿')}</button>
+    </Header>
+    {!target ? <p className="hint reading-message" role="status">{t('读取中…')}</p>
+      : <Suspense fallback={<p className="hint reading-message" role="status">{t('排版中…')}</p>}><Reading api={api} target={target} settings={settings} style={style} onHeadings={setHeadings} /></Suspense>}
+    {panel === 'look' && <Appearance settings={settings} style={style} systemDark={phoneLook.systemDark} changed={Object.keys(phoneLook.look).length > 0} onChange={phoneLook.change} onClose={() => setPanel(null)} />}
+    {panel === 'contents' && <div className="sheet-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setPanel(null) }}>
+      <nav className="sheet contents" aria-label={t('目录')}><ul>{headings.map((heading, index) => <li key={index} style={{ paddingLeft: `${(heading.level - 1) * 0.875}rem` }}>
+        <button type="button" onClick={() => { setPanel(null); heading.go() }}>{heading.text}</button>
+      </li>)}</ul></nav>
+    </div>}
+  </div>
 }

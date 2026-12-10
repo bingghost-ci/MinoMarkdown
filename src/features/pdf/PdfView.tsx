@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Maximize2, Palette, ZoomIn, ZoomOut } from 'luc
 import type { FindOptions } from '../editor/findText'
 import type { OutlineItem } from '../outline/outline'
 import { closePdf, assemblePdfText, clampScale, fitWidthScale, joinTextItems, loadPdfLibrary, openPdf, outputScale, pageAtOffset, pdfOutline, PdfTextCache, resolveDestination, searchPages, zoomedScale, type PdfDocument, type PdfLibrary, type PdfMatch, type PdfSource, type PdfText } from './pdfEngine'
+import './PdfView.css'
 
 /** Gives a canvas's bitmap back at once; WebKit otherwise keeps it until the element is collected. */
 function freeCanvas(canvas: HTMLCanvasElement): void { canvas.width = 0; canvas.height = 0 }

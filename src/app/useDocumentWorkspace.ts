@@ -5,12 +5,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
 import { compareMarkdown, describeIssues, exceedsVisualLimit, protectedFragments } from '../core/markdown/compatibility'
 import { opensForQuickReading, previewHead, quickReadAnalysis } from '../features/document/largeDocument'
-import { countWordsAsync, htmlImageFilesInAsync, hydrateMarkdownAsync, imageUrlsInAsync, mermaidSourcesAsync, prepareMarkdownAsync, rewriteImageUrlsAsync, renderCodePreviewAsync, renderExportAsync, renderPreviewAsync, renderTextPreviewAsync } from '../core/markdown/analysisClient'
+import { countWordsAsync, htmlImageFilesInAsync, hydrateMarkdownAsync, imageUrlsInAsync, prepareMarkdownAsync, rewriteImageUrlsAsync, renderCodePreviewAsync, renderPreviewAsync, renderTextPreviewAsync } from '../core/markdown/analysisClient'
 import { delimiterOf, extensionOf, isTextKind, kindOfName, titleOf, type DocumentKind } from '../features/document/kinds'
 import { textHead, textOutline } from '../features/text/textDocument'
 import type { PdfBridge, PdfHandle, PdfPosition } from '../features/pdf/PdfView'
 import { blockPosition, restoreBlockPosition } from '../features/text/readingPosition'
-import { mayContainMermaid } from '../core/markdown/diagrams'
 import { composeVisualMarkdown, prepareMarkdown, type PreparedMarkdown } from '../core/markdown/codec'
 import type { EditorAdapter as EditorInstance, PendingAsset, ToolbarState } from '../features/editor/EditorAdapter'
 import { EditorPool } from '../features/editor/editorPool'
@@ -1912,29 +1911,22 @@ export function useDocumentWorkspace() {
       const frozen = plainText === null ? await invoke<SnapshotOut>('read_snapshot', { snapshotId }) : { markdown: '', title: document.name, assets: [] as StagedAsset[], generation: document.id, revision: sessionRef.current.revision }
       const assets = new Map(await Promise.all(frozen.assets.map(async (asset) => [asset.url, { bytes: await readStaged(asset.staged), mime: asset.mime }] as const)))
       // The page carries the reading style, typography and only the font subsets its characters need (T59).
-      const current = settingsRef.current
-      const { buildExportStyle } = await import('../features/export/exportStyle')
       const { readAppAsset } = await import('../features/export/appAssets')
-      const sources = mayContainMermaid(frozen.markdown) ? await mermaidSourcesAsync(frozen.markdown) : []
-      const look = await buildExportStyle({
-        diagrams: sources.length ? { fontFamily: (await import('../features/diagrams/looks')).diagramFontFamily(current.diagramStyle, current.diagramFont), text: sources.join('\n') } : undefined,
-        style, typography: documentTypography(current, style, docScript), exportStyle: current.exportStyle, pdfMode: current.pdfMode, pageSize: current.pageSize, pageMargin: current.pageMargin,
-        text: `${frozen.title}\n${plainText ?? frozen.markdown}`, mode, readAsset: (path) => readAppAsset(path, (assetPath) => invoke<ArrayBuffer>('read_app_asset', { path: assetPath })),
+      const page = await (await import('./readingPage')).renderReadingPage({
+        source: plainText ?? frozen.markdown, bodyHtml, title: titleOf(frozen.title), images: assets, settings: settingsRef.current, style, script: docScript, mode,
+        readAsset: (path) => readAppAsset(path, (assetPath) => invoke<ArrayBuffer>('read_app_asset', { path: assetPath })),
       })
-      const diagrams = sources.length ? await (await import('../features/diagrams/mermaid')).renderDiagramsForExport(sources, look.diagramStyleId, { look: current.diagramStyle, line: current.diagramLine, curve: current.diagramCurve, fill: current.diagramFill, colors: current.diagramColors, custom: current.diagramCustomColors, font: current.diagramFont }) : new Map<string, string>()
-      const rendered = await renderExportAsync(frozen.markdown, titleOf(frozen.title), assets, diagrams, { stylesheet: look.stylesheet, fontsEmbedded: look.fontsEmbedded, captions: current.imageCaptions, lang: layoutScript(current, docScript) === 'latin' ? 'en' : 'zh-CN', bodyHtml })
-      const { omittedHtml, failedDiagrams } = rendered
-      const html = rendered.hasMath ? (await import('../features/export/katexStyles')).embedMathStyles(rendered.html) : rendered.html
-      const omitted = `${omittedHtml ? `；${omittedHtml} 处原始 HTML 未输出` : ''}${failedDiagrams ? `；${failedDiagrams} 张图表无法渲染，已保留代码` : ''}${look.fontFallback ? '；字体未能内嵌，已改用系统字体' : ''}`
+      const { html, omittedHtml, failedDiagrams } = page
+      const omitted = `${omittedHtml ? `；${omittedHtml} 处原始 HTML 未输出` : ''}${failedDiagrams ? `；${failedDiagrams} 张图表无法渲染，已保留代码` : ''}${page.fontFallback ? '；字体未能内嵌，已改用系统字体' : ''}`
       if (mode === 'html') {
         const name = await invoke<string | null>('export_html', { html })
         setStatus(name ? `已导出 ${name}${omitted}` : '已取消 HTML 导出，当前文档未改变')
       } else if (mode === 'pdf') {
         setStatus('正在导出 PDF…')
-        const name = await invoke<string | null>('export_pdf', { html, title: frozen.title, paper: look.paper, pageSize: current.pageSize })
+        const name = await invoke<string | null>('export_pdf', { html, title: frozen.title, paper: page.paper, pageSize: settingsRef.current.pageSize })
         setStatus(name ? `已导出 ${name}${omitted}` : '已取消 PDF 导出，当前文档未改变')
       } else {
-        const printed = await invoke<boolean>('print_page', { html, title: frozen.title, pageSize: current.pageSize })
+        const printed = await invoke<boolean>('print_page', { html, title: frozen.title, pageSize: settingsRef.current.pageSize })
         setStatus(printed ? `已交给打印${omitted}` : '已取消打印')
       }
     } catch (error) {

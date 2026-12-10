@@ -49,7 +49,7 @@ const fallbackStylesheet = `
 const EMBEDDABLE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml']
 const EMBED_LIMIT = 70 * 1024 * 1024
 
-function embedImages(resolveImage: ImageResolver) {
+function embedImages(resolveImage: ImageResolver, skipMissing: boolean) {
   return () => async (tree: Root) => {
     const tasks: Promise<void>[] = []
     let embeddedBytes = 0
@@ -63,6 +63,8 @@ function embedImages(resolveImage: ImageResolver) {
         tasks.push((async () => {
           const image = await resolveImage(node.url!)
           if (!image || !EMBEDDABLE.includes(image.mime)) {
+            // A page being read leaves the image out (`onlyEmbeddedImages`); an export says which one it could not carry.
+            if (skipMissing) return
             throw new Error(`图片无法内嵌：${node.url}`)
           }
           embeddedBytes += image.bytes.byteLength
@@ -149,7 +151,7 @@ export type RenderedExport = { html: string; omittedHtml: number; hasMath: boole
  * renderer (which also runs in the worker) never loads fonts or textures. `fontsEmbedded` opens the
  * page CSP to `font-src data:` and nothing else.
  */
-export type ExportPageOptions = { stylesheet?: string; fontsEmbedded?: boolean; captions?: boolean; /** The finished body of a text or source file (T88), already escaped by its own renderer; `markdown` is then not parsed. */ bodyHtml?: string; /** `en` for a mostly-Western document, so its words hyphenate (T68). */ lang?: 'zh-CN' | 'en' }
+export type ExportPageOptions = { stylesheet?: string; fontsEmbedded?: boolean; captions?: boolean; /** The finished body of a text or source file (T88), already escaped by its own renderer; `markdown` is then not parsed. */ bodyHtml?: string; /** `en` for a mostly-Western document, so its words hyphenate (T68). */ lang?: 'zh-CN' | 'en'; /** Leave out a Markdown image that cannot be read instead of failing: a page shown for reading (T145). */ skipMissingImages?: boolean }
 
 /** Renders a page and reports how many raw HTML fragments sanitizing left out. */
 export async function renderExport(markdown: string, title: string, resolveImage: ImageResolver, diagrams: ReadonlyMap<string, string> = new Map(), page: ExportPageOptions = {}): Promise<RenderedExport> {
@@ -162,7 +164,7 @@ export async function renderExport(markdown: string, title: string, resolveImage
     // Pairs of tags are matched up before `embedImages` draws the raw HTML fragments that are left.
     .use(remarkHtmlWrappers)
     .use(remarkInlineTags)
-    .use(embedImages(resolveImage))
+    .use(embedImages(resolveImage, page.skipMissingImages ?? false))
     .use(countRawHtml(report))
     .use(remarkRehype)
     .use(rehypeSanitize, withInlineTags(withMathClasses({ ...defaultSchema, protocols: { ...defaultSchema.protocols, src: ['data'] } })))

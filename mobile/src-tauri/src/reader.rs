@@ -18,8 +18,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long Bonjour is asked when the known addresses fail.
 const DISCOVERY_SECONDS: u32 = 3;
-/// What the page may ask a Mac. All are read-only; pairing has its own command.
+/// What the page may ask a Mac. All are read-only; pairing has its own command. The first answer JSON, the second
+/// the bytes of a file (a piece of a PDF, an image a document shows).
 pub const OPERATIONS: &[&str] = &["info", "list", "file", "search", "watch"];
+pub const BYTE_OPERATIONS: &[&str] = &["range", "image"];
 
 /// Seals and unseals keys: the Android Keystore on a phone, nothing elsewhere (tests and development).
 pub trait Sealer: Send + Sync {
@@ -200,10 +202,38 @@ impl Reader {
         Err(last_error)
     }
 
-    /// One read-only request to a Mac. When the place it answered at stops answering, it is looked for again once.
+    /// One read-only request to a Mac, its answer read as JSON.
     pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
         if !OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
-        let body = serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?;
+        let answer = self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await?;
+        serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR".into())
+    }
+
+    /// One read-only request whose answer is the bytes of a file.
+    pub async fn bytes(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, sealer: &dyn Sealer) -> Result<Vec<u8>, String> {
+        if !BYTE_OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
+        Ok(self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await?.body)
+    }
+
+    /// One of the Mac app's own fonts or paper layers (T145), kept in `cache` once fetched: the phone carries only the
+    /// fonts of the default styles. The Mac decides which paths it serves; here a path only has to make a safe file name.
+    pub async fn asset(&self, finder: Finder, id: &str, path: &str, cache: &std::path::Path, sealer: &dyn Sealer) -> Result<Vec<u8>, String> {
+        let name = cached_asset_name(path).ok_or("OUT_OF_SCOPE")?;
+        let file = cache.join(name);
+        if let Ok(bytes) = std::fs::read(&file) { return Ok(bytes); }
+        let body = serde_json::to_vec(&mino_remote_protocol::AssetRequest { path: path.to_owned() }).map_err(|_| "INVALID_REQUEST")?;
+        let bytes = self.exchange(finder, id, "asset", body, sealer).await?.body;
+        // Only a file of the kind its name says is kept: anything else would be served from the cache for good.
+        let signature: &[u8] = if name.ends_with(".woff2") { b"wOF2" } else { b"\x89PNG" };
+        if !bytes.starts_with(signature) { return Err("ASSET_NOT_FOUND".into()); }
+        // A file name made of the content's hash cannot hold the wrong bytes for long; a failed write only costs a refetch.
+        let partial = cache.join(format!(".{name}.partial"));
+        if std::fs::create_dir_all(cache).and_then(|_| std::fs::write(&partial, &bytes)).and_then(|_| std::fs::rename(&partial, &file)).is_err() { let _ = std::fs::remove_file(&partial); }
+        Ok(bytes)
+    }
+
+    /// Sends one request. When the place the Mac answered at stops answering, it is looked for again once.
+    async fn exchange(&self, finder: Finder, id: &str, operation: &str, body: Vec<u8>, sealer: &dyn Sealer) -> Result<client::Answer, String> {
         let timeout = if operation == "watch" { WATCH_TIMEOUT } else { READ_TIMEOUT };
         let known = self.live.lock().map_err(|_| "IO_ERROR")?.get(id).cloned();
         let answer = match known {
@@ -220,8 +250,15 @@ impl Reader {
                 client::post(&endpoint, operation, Some(&key), body, timeout).await
             }
         }?;
-        serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR".into())
+        Ok(answer)
     }
+}
+
+/// The file name a fetched asset is cached under: the last part of `/assets/<name>.woff2` or `.png`, a plain name.
+fn cached_asset_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("/assets/")?;
+    let plain = !name.is_empty() && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+    (plain && (name.ends_with(".woff2") || name.ends_with(".png"))).then_some(name)
 }
 
 // Commands. Each one names a Mac by id; none takes a key, a fingerprint or a path outside the protocol's rules.
@@ -251,6 +288,37 @@ pub async fn reader_request<R: Runtime>(app: AppHandle<R>, reader: tauri::State<
     reader.request(finder(&app), &id, &operation, &body, sealer.as_ref()).await
 }
 
+/// A piece of a PDF the Mac shares, which must still be the revision the page read.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn reader_range<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, root: String, path: String, revision: String, offset: u64, length: u64) -> Result<tauri::ipc::Response, String> {
+    let body = serde_json::to_value(mino_remote_protocol::RangeRequest { root, path, revision, offset, length }).map_err(|_| "INVALID_REQUEST")?;
+    let sealer = sealer(&app);
+    reader.bytes(finder(&app), &id, "range", &body, sealer.as_ref()).await.map(tauri::ipc::Response::new)
+}
+
+/// An image a document shows: `reference` is the decoded address written in `document`, read against its folder
+/// by the protocol's own rule, so it cannot name anything outside the shared folder.
+#[tauri::command]
+pub async fn reader_image<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, root: String, document: String, reference: String) -> Result<tauri::ipc::Response, String> {
+    let path = mino_remote_protocol::resolve_reference(&document, &reference).ok_or("OUT_OF_SCOPE")?;
+    let body = serde_json::to_value(mino_remote_protocol::FileRequest { root, path }).map_err(|_| "INVALID_REQUEST")?;
+    let sealer = sealer(&app);
+    reader.bytes(finder(&app), &id, "image", &body, sealer.as_ref()).await.map(tauri::ipc::Response::new)
+}
+
+/// A font, a paper layer or a PDF data file: from the app itself when it carries it, else from the cache or the Mac `id`.
+#[tauri::command]
+pub async fn reader_asset<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: Option<String>, path: String) -> Result<tauri::ipc::Response, String> {
+    // For a path it does not hold the resolver answers with the entry page, as a web server would for an app with
+    // client-side routes; no asset asked for here is HTML, so that answer means the app does not carry the file.
+    if let Some(asset) = app.asset_resolver().get(path.clone()).filter(|asset| asset.mime_type != "text/html") { return Ok(tauri::ipc::Response::new(asset.bytes)); }
+    let id = id.ok_or("ASSET_NOT_FOUND")?;
+    let cache = app.path().app_cache_dir().map_err(|_| "IO_ERROR")?.join("assets");
+    let sealer = sealer(&app);
+    reader.asset(finder(&app), &id, &path, &cache, sealer.as_ref()).await.map(tauri::ipc::Response::new)
+}
+
 fn finder<R: Runtime>(app: &AppHandle<R>) -> Finder { let app = app.clone(); Arc::new(move || discover(&app)) }
 
 pub fn manage<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -276,6 +344,9 @@ mod tests {
             _ if request.key.as_deref() != Some("secret-key") || removed.load(Ordering::SeqCst) => (401, "UNAUTHORIZED".into()),
             "info" => (200, r#"{"name":"书房的 Mac","roots":[]}"#.into()),
             "list" => (200, format!(r#"{{"echo":{}}}"#, request.body)),
+            "image" => (200, "PNGBYTES".into()),
+            "asset" if request.body.contains("/assets/a-1.woff2") && !removed.load(Ordering::SeqCst) => (200, "wOF2".into()),
+            "asset" if request.body.contains("/assets/page.woff2") => (200, "<!doctype html>".into()),
             _ => (400, "INVALID_REQUEST".into()),
         }).await
     }
@@ -347,6 +418,30 @@ mod tests {
         assert_eq!(typed.set_address(nothing_found(), MAC, "mac.local", &Unsealed).await.unwrap_err(), "INVALID_ADDRESS");
         let view = typed.set_address(nothing_found(), MAC, &format!("127.0.0.1:{port}"), &Unsealed).await.unwrap();
         assert_eq!(view.address, Some(format!("127.0.0.1:{port}")));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bytes_come_only_from_byte_operations_and_assets_are_cached() {
+        let removed = Arc::new(AtomicBool::new(false));
+        let (port, fingerprint) = mac(removed.clone()).await;
+        let (reader, directory) = reader("bytes");
+        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        let image = serde_json::json!({ "root": "r", "path": "assets/a.png" });
+        assert_eq!(reader.bytes(nothing_found(), MAC, "image", &image, &Unsealed).await.unwrap(), b"PNGBYTES");
+        assert_eq!(reader.bytes(nothing_found(), MAC, "list", &image, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
+        assert_eq!(reader.request(nothing_found(), MAC, "image", &image, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
+
+        let cache = directory.join("cache");
+        for path in ["/assets/../a.woff2", "/assets/.a.woff2", "/pdfjs/cmaps/x.bcmap", "/assets/a.js", "/index.html"] {
+            assert_eq!(reader.asset(nothing_found(), MAC, path, &cache, &Unsealed).await.unwrap_err(), "OUT_OF_SCOPE", "{path}");
+        }
+        assert_eq!(reader.asset(nothing_found(), MAC, "/assets/page.woff2", &cache, &Unsealed).await.unwrap_err(), "ASSET_NOT_FOUND", "a page is not a font");
+        assert_eq!(reader.asset(nothing_found(), MAC, "/assets/a-1.woff2", &cache, &Unsealed).await.unwrap(), b"wOF2");
+        // The next time it comes from the cache, even when the Mac no longer answers.
+        removed.store(true, Ordering::SeqCst);
+        assert_eq!(reader.asset(nothing_found(), MAC, "/assets/a-1.woff2", &cache, &Unsealed).await.unwrap(), b"wOF2");
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "no partial file is left behind");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

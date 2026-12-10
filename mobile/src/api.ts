@@ -19,6 +19,12 @@ export type ReaderApi = {
   request<T>(id: string, operation: 'info' | 'list' | 'file' | 'search' | 'watch', body: Record<string, unknown>): Promise<T>
   /** The text of a QR code the camera read, or null when the user backed out. */
   scan(): Promise<string | null>
+  /** The bytes of an image `document` shows: `reference` is the decoded address written in it (T145). */
+  image(id: string, root: string, document: string, reference: string): Promise<Uint8Array>
+  /** A piece of a PDF, at the revision the page read. */
+  range(id: string, root: string, path: string, revision: string, offset: number, length: number): Promise<Uint8Array>
+  /** A font, paper layer or PDF data file: the app's own, or fetched once from the Mac `id` and cached. */
+  asset(id: string | null, path: string): Promise<Uint8Array>
 }
 
 type Permission = 'granted' | 'denied' | 'prompt' | 'prompt-with-rationale'
@@ -29,6 +35,9 @@ export const tauriReaderApi: ReaderApi = {
   forget: (id) => invoke('reader_forget', { id }),
   setAddress: (id, address) => invoke('reader_set_address', { id, address }),
   request: (id, operation, body) => invoke('reader_request', { id, operation, body }),
+  image: async (id, root, document, reference) => new Uint8Array(await invoke<ArrayBuffer>('reader_image', { id, root, document, reference })),
+  range: async (id, root, path, revision, offset, length) => new Uint8Array(await invoke<ArrayBuffer>('reader_range', { id, root, path, revision, offset, length })),
+  asset: async (id, path) => new Uint8Array(await invoke<ArrayBuffer>('reader_asset', { id, path })),
   async scan() {
     // The official scanner plugin, called by its commands so the app needs no JavaScript package for it.
     let { camera } = await invoke<{ camera: Permission }>('plugin:barcode-scanner|check_permissions')

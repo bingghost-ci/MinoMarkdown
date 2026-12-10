@@ -21,11 +21,19 @@ pub(crate) fn allowed_path(path: &str) -> bool {
     false
 }
 
+/// The bytes of one of the app's own files that `allowed_path` lets through. For a path it does not hold, Tauri's
+/// resolver answers with the entry page, as for an app with client-side routes; no file allowed here is HTML, so that
+/// answer is turned back into "not there" (an export then uses system fonts, a phone asking for a font of another
+/// version gets `NOT_FOUND` instead of a page cached under a font's name).
+pub(crate) fn bundled<R: tauri::Runtime>(app: &AppHandle<R>, path: &str) -> Option<Vec<u8>> {
+    app.asset_resolver().get(path.to_owned()).filter(|asset| asset.mime_type != "text/html").map(|asset| asset.bytes)
+}
+
 #[tauri::command(async)]
 pub fn read_app_asset(app: AppHandle, window: WebviewWindow, path: String) -> Result<Response, String> {
     crate::require_workspace_window(&window)?;
     if !allowed_path(&path) { return Err("OUT_OF_SCOPE".into()); }
-    app.asset_resolver().get(path).map(|asset| Response::new(asset.bytes)).ok_or_else(|| "ASSET_NOT_FOUND".into())
+    bundled(&app, &path).map(Response::new).ok_or_else(|| "ASSET_NOT_FOUND".into())
 }
 
 #[cfg(test)]

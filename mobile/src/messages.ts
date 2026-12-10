@@ -1,3 +1,5 @@
+import { translate } from '../../src/app/i18n'
+
 /**
  * What the phone says when something does not work (T144, product plan §1.4): each error code the Mac or the
  * phone's Rust side gives, as a sentence that says what to do. Chinese and English; the phone's language decides.
@@ -58,6 +60,23 @@ const words: Record<string, string> = {
   '电脑的 IP 地址': 'The computer’s IP address',
   '上次连接：': 'Last reached at ',
   '读取中…': 'Loading…',
+  '排版中…': 'Laying out…',
+  '目录': 'Contents',
+  '阅读设置': 'Reading Settings',
+  '阿': 'Aa',
+  '字号': 'Text Size',
+  '缩小': 'Smaller',
+  '放大': 'Larger',
+  '日夜': 'Day & Night',
+  '跟随系统': 'Follow System',
+  '日间': 'Day',
+  '夜间': 'Night',
+  '风格': 'Style',
+  '版式': 'Layout',
+  '这些改动只在这台手机上。': 'These changes stay on this phone.',
+  '现在用的是电脑上的阅读设置。': 'Using the computer’s reading settings.',
+  '恢复电脑上的设置': 'Use the Computer’s Settings',
 }
 
-export function t(text: string, lang: Language = language()): string { return lang === 'en' ? words[text] ?? text : text }
+/** The screens' text, then the desktop's own words for what the two apps share (style and layout names). */
+export function t(text: string, lang: Language = language()): string { return lang === 'en' ? words[text] ?? translate(text, 'en-US') : text }

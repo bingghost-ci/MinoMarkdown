@@ -103,7 +103,7 @@ impl RemoteService {
         let hooks = Hooks {
             approve: Box::new(move |device| approve(&approver, device)),
             reading: Box::new(move || crate::settings::reading_settings(&settings)),
-            assets: Box::new(move |path| assets.asset_resolver().get(path.to_owned()).map(|asset| asset.bytes)),
+            assets: Box::new(move |path| crate::app_assets::bundled(&assets, path)),
             seen: Box::new(move |_| seer.state::<RemoteService>().request_seen(&seer)),
             paired: Box::new(move || { let _ = pairer.emit("remote-changed", ()); }),
         };
