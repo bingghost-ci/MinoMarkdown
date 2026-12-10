@@ -164,6 +164,22 @@ fn write_at(path: &Path, settings: &Settings) -> Result<(), String> {
     let _lock = SETTINGS_LOCK.lock().map_err(|_| "IO_ERROR")?;
     save_record(path, settings, RECORD_LIMIT)
 }
+/// The settings a phone reads documents with (T141): the look of the page, nothing about windows, the editor's
+/// behaviour, exports or the AI. The phone starts from these and may change them on its side.
+const READING_KEYS: &[&str] = &["language", "theme", "dayTheme", "nightTheme", "cjkFont", "latinFont", "codeFont", "codeColors", "codeCustomColors", "paragraphSpacing", "measure", "textAlign", "firstLineIndent", "tableStyle", "layout", "cjkEmphasis", "quoteStyle", "paperPattern", "diagramStyle", "diagramLine", "diagramCurve", "diagramFill", "diagramColors", "diagramCustomColors", "diagramFont", "textureStrength", "latinLayout", "imageCaptions", "imageDimming", "editorFontSize", "editorLineHeight"];
+
+pub(crate) fn reading_of(settings: &Settings) -> serde_json::Value {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(settings) else { return serde_json::Value::Null };
+    serde_json::Value::Object(fields.into_iter().filter(|(key, _)| READING_KEYS.contains(&key.as_str())).collect())
+}
+
+/// The reading settings as saved now, or the defaults.
+pub(crate) fn reading_settings(app: &AppHandle) -> serde_json::Value { reading_of(&path(app).map(|file| read_at(&file)).unwrap_or_default()) }
+
+/// The defaults, for the development server that runs without the app (T141).
+#[cfg(debug_assertions)]
+pub(crate) fn default_reading() -> serde_json::Value { reading_of(&Settings::default()) }
+
 #[tauri::command(async)]
 pub fn get_settings(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {
     crate::require_app_window(&window)?;
@@ -203,6 +219,14 @@ pub fn update_settings(app: AppHandle, window: WebviewWindow, patch: serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_phone_gets_only_the_reading_settings() {
+        let reading = reading_of(&Settings::default());
+        let fields = reading.as_object().unwrap();
+        assert_eq!(fields.len(), READING_KEYS.len(), "every listed key is a setting");
+        for key in ["dayTheme", "nightTheme", "cjkFont", "layout", "diagramStyle", "codeColors"] { assert!(fields.contains_key(key), "{key}"); }
+        for key in ["windowWidth", "sidebarWidth", "autoSave", "restoreSession", "exportStyle", "aiWidth", "focusMode"] { assert!(!fields.contains_key(key), "{key}"); }
+    }
     #[test]
     fn corrupt_and_old_settings_are_safe_and_do_not_touch_drafts() {
         let dir = crate::fs::test_dir("settings"); let file = dir.join("settings.json");

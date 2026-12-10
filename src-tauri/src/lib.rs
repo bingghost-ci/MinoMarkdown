@@ -13,6 +13,7 @@ mod windows;
 mod native_menu;
 mod app_assets;
 mod ai;
+mod keychain;
 mod system_fonts;
 mod file_kinds;
 mod text_encoding;
@@ -20,10 +21,15 @@ mod positions;
 mod context_menu;
 mod pdf_export;
 mod default_app;
-// Phone viewing (T140). Nothing calls it until the server of T141 is in place.
+// Phone viewing (T140–T142). The settings page of T142 turns it on.
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod remote;
+
+/// The phone viewing server without the app, for development only (`cargo run --example remote_dev_server`).
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[doc(hidden)]
+pub fn remote_dev_server(args: &[String]) -> Result<(), String> { remote::dev::run(args) }
 
 use tauri::{Emitter, Manager};
 use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};

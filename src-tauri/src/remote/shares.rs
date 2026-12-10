@@ -28,22 +28,39 @@ pub struct RemoteRecord {
     pub version: u32,
     #[serde(default)]
     pub shares: Vec<SharedFolder>,
+    /// The phones paired with this Mac (T141).
+    #[serde(default)]
+    pub devices: Vec<super::pairing::Device>,
+    /// This Mac's id, made once, so a phone paired with several Macs tells them apart.
+    #[serde(default)]
+    pub computer_id: String,
+    /// The port the server listened on last, kept so a paired phone finds it again.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The server's certificate (DER, hex). Its private key is in the keychain.
+    #[serde(default)]
+    pub certificate: Option<String>,
 }
 
 impl Default for RemoteRecord {
-    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new() } }
+    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new(), devices: Vec::new(), computer_id: super::random_hex(12), port: None, certificate: None } }
 }
 
 impl RemoteRecord {
     /// The record at `path`, or an empty one when it is missing, unreadable or of another version.
     pub fn load(path: &Path) -> Self {
-        crate::fs::app_data::load_record::<Self>(path, RECORD_LIMIT).filter(|record| record.version == RECORD_VERSION && record.valid()).unwrap_or_default()
+        crate::fs::app_data::load_record::<serde_json::Value>(path, RECORD_LIMIT).and_then(|mut value| {
+            // A record written before the Mac had an id gets one now; everything else must be as written.
+            if value.get("computerId").is_none_or(|id| id.as_str() == Some("")) { value["computerId"] = super::random_hex(12).into(); }
+            serde_json::from_value::<Self>(value).ok()
+        }).filter(|record| record.version == RECORD_VERSION && record.valid()).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> { crate::fs::app_data::save_record(path, self, RECORD_LIMIT) }
 
     fn valid(&self) -> bool {
         self.shares.len() <= MAX_SHARES && self.shares.iter().all(|share| mino_remote_protocol::valid_id(&share.id) && share.path.is_absolute())
+            && self.devices.len() <= super::pairing::MAX_DEVICES && mino_remote_protocol::valid_id(&self.computer_id)
     }
 
     /// Shares a folder, or returns the one already shared at that place. The folder is taken by its canonical
@@ -132,11 +149,15 @@ mod tests {
         let dir = crate::fs::test_dir("remote-record");
         let file = dir.join(RECORD_NAME);
         fs::write(&file, r#"{"version":1,"shares":[{"id":"x","path":"relative"}]}"#).unwrap();
-        assert_eq!(RemoteRecord::load(&file), RemoteRecord::default());
+        let empty = |record: RemoteRecord| record.shares.is_empty() && record.devices.is_empty() && record.certificate.is_none() && mino_remote_protocol::valid_id(&record.computer_id);
+        assert!(empty(RemoteRecord::load(&file)));
         fs::write(&file, r#"{"version":9}"#).unwrap();
-        assert_eq!(RemoteRecord::load(&file), RemoteRecord::default());
+        assert!(empty(RemoteRecord::load(&file)));
         fs::write(&file, r#"{"version":1}"#).unwrap();
-        assert_eq!(RemoteRecord::load(&file), RemoteRecord::default());
+        assert!(empty(RemoteRecord::load(&file)));
+        fs::write(&file, r#"{"version":1,"computerId":"0123456789abcdef0123","port":47615}"#).unwrap();
+        let kept = RemoteRecord::load(&file);
+        assert_eq!((kept.computer_id.as_str(), kept.port), ("0123456789abcdef0123", Some(47615)));
         fs::remove_dir_all(dir).unwrap();
     }
 

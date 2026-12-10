@@ -10,3 +10,9 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "=0.11.1"
+rustls = { version = "=0.23.48", default-features = false, features = ["std"], optional = true }
+
+[features]
+# The certificate check both sides use: only the certificate the pairing code named is trusted.
+tls = ["dep:rustls"]

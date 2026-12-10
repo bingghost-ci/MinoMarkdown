@@ -1,6 +1,11 @@
 //! OpenAI-compatible chat. Every request leaves from Rust, so the webview needs no network access.
 //! The API key lives in the macOS Keychain and never reaches `ai.json`, error codes or events.
 use crate::fs::app_data::{load_record, record_path, save_record};
+#[cfg(target_os = "macos")]
+use crate::keychain::KeychainStore;
+#[cfg(any(test, not(target_os = "macos")))]
+use crate::keychain::MemoryStore;
+use crate::keychain::SecretStore;
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet, HashMap}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewWindow};
@@ -267,66 +272,8 @@ fn change_at(path: &Path, change: impl FnOnce(&AiConfig) -> Result<AiConfig, Str
 // ---------------------------------------------------------------------------------------------
 // Secrets
 
-/// Where API keys are kept, one per provider id. Failures are reported as `AI_KEYCHAIN`.
-pub trait SecretStore: Send + Sync {
-    fn set(&self, account: &str, secret: &str) -> Result<(), String>;
-    fn get(&self, account: &str) -> Result<Option<String>, String>;
-    /// Reports whether a secret exists without reading it.
-    fn has(&self, account: &str) -> bool;
-    fn delete(&self, account: &str) -> Result<(), String>;
-}
-
-/// Generic passwords in the user's login keychain.
-#[cfg(target_os = "macos")]
-struct KeychainStore { service: &'static str }
-
-#[cfg(target_os = "macos")]
-const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
-#[cfg(target_os = "macos")]
-impl SecretStore for KeychainStore {
-    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(self.service, account, secret.as_bytes()).map_err(|_| "AI_KEYCHAIN".into())
-    }
-    fn get(&self, account: &str) -> Result<Option<String>, String> {
-        match security_framework::passwords::get_generic_password(self.service, account) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "AI_KEYCHAIN".into()),
-            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
-            Err(_) => Err("AI_KEYCHAIN".into()),
-        }
-    }
-    fn has(&self, account: &str) -> bool {
-        use security_framework::item::{ItemClass, ItemSearchOptions};
-        // Asking for attributes only never shows a keychain prompt, unlike reading the password.
-        ItemSearchOptions::new().class(ItemClass::generic_password()).service(self.service).account(account).load_attributes(true).limit(1).search().is_ok_and(|found| !found.is_empty())
-    }
-    fn delete(&self, account: &str) -> Result<(), String> {
-        match security_framework::passwords::delete_generic_password(self.service, account) {
-            Ok(()) => Ok(()),
-            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
-            Err(_) => Err("AI_KEYCHAIN".into()),
-        }
-    }
-}
-
-/// Keeps secrets for the life of the process only. Tests use it, and so do platforms without a keychain.
-#[cfg(any(test, not(target_os = "macos")))]
-#[derive(Default)]
-struct MemoryStore(Mutex<HashMap<String, String>>);
-
-#[cfg(any(test, not(target_os = "macos")))]
-impl SecretStore for MemoryStore {
-    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        self.0.lock().map_err(|_| "AI_KEYCHAIN")?.insert(account.into(), secret.into());
-        Ok(())
-    }
-    fn get(&self, account: &str) -> Result<Option<String>, String> { Ok(self.0.lock().map_err(|_| "AI_KEYCHAIN")?.get(account).cloned()) }
-    fn has(&self, account: &str) -> bool { self.0.lock().is_ok_and(|secrets| secrets.contains_key(account)) }
-    fn delete(&self, account: &str) -> Result<(), String> {
-        self.0.lock().map_err(|_| "AI_KEYCHAIN")?.remove(account);
-        Ok(())
-    }
-}
+/// API keys are kept one per provider id, as generic passwords; failures are reported as `AI_KEYCHAIN`.
+const KEYCHAIN_ERROR: &str = "AI_KEYCHAIN";
 
 /// A key is trimmed and must be 1–400 printable ASCII characters without spaces or quotes. A pasted
 /// `NAME=value` line from an env file is refused too: sent as it is, the service would only answer 401.
@@ -406,7 +353,7 @@ struct InFlight {
 impl Default for AiState {
     fn default() -> Self {
         #[cfg(target_os = "macos")]
-        let secrets: Box<dyn SecretStore> = Box::new(KeychainStore { service: KEYCHAIN_SERVICE });
+        let secrets: Box<dyn SecretStore> = Box::new(KeychainStore { service: KEYCHAIN_SERVICE, error: KEYCHAIN_ERROR });
         #[cfg(not(target_os = "macos"))]
         let secrets: Box<dyn SecretStore> = Box::new(MemoryStore::default());
         Self { secrets, requests: Mutex::new(HashMap::new()), http_threads: Arc::default() }
@@ -1857,7 +1804,7 @@ mod tests {
     #[test]
     #[ignore = "writes to the login keychain"]
     fn keychain_store_round_trips() {
-        let store = KeychainStore { service: "app.mino.markdown.ai.selftest" };
+        let store = KeychainStore { service: "app.mino.markdown.ai.selftest", error: KEYCHAIN_ERROR };
         let account = format!("selftest-{}", std::process::id());
         store.delete(&account).unwrap();
         assert!(!store.has(&account));

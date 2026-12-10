@@ -1,8 +1,16 @@
 //! Phone viewing (T140–T147): the Mac side. The phone reads, never writes, and only inside folders the user chose
-//! to share. `shares` keeps those folders, `read` answers what the phone asks of them; neither touches the network.
+//! to share. `shares` keeps those folders and `read` answers what the phone asks of them; `server` is the only part
+//! that touches the network, with `tls` and `pairing` deciding who may talk to it and `network` where it listens.
 
+#[cfg(debug_assertions)]
+pub mod dev;
+pub mod network;
+pub mod pairing;
 pub mod read;
+pub mod server;
 pub mod shares;
+pub mod service;
+pub mod tls;
 
 /// `count` random bytes from the system, as lowercase hex: ids for shared folders, devices and this Mac.
 pub fn random_hex(count: usize) -> String {

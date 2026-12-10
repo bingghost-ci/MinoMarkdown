@@ -4,9 +4,17 @@
   Merged by Tauri into the generated Info.plist. The document types themselves are `bundle.fileAssociations`
   in tauri.conf.json; this file only imports the Markdown type, which older macOS versions do not declare,
   so `.md` files dropped on the Dock icon or opened from Finder resolve to the type Mino claims.
+  The local network entries are for phone viewing (T141): macOS asks the user before Mino may use the local
+  network, with this text, and Bonjour advertises only the service type listed here.
 -->
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Mino 用局域网把你在“手机查看”里共享的文件夹提供给配对过的手机阅读。Mino shares the folders you choose in Phone Viewing with phones you paired, over your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mino._tcp</string>
+	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

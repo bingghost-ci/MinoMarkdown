@@ -201,6 +201,54 @@ pub fn valid_device_name(name: &str) -> bool {
 /// Ids the phone makes up for itself and the Mac for its shared folders and itself: 16 to 64 of `[a-z0-9-]`.
 pub fn valid_id(id: &str) -> bool { (16..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') }
 
+/// The client's certificate check (feature `tls`): the Mac's certificate is self-signed, so no authority vouches for
+/// it; the phone trusts exactly the certificate whose SHA-256 the pairing code carried, and still checks that the
+/// server holds its private key. Names and dates are not checked: the pin says more than either could.
+#[cfg(feature = "tls")]
+pub mod pinned {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, Error, SignatureScheme};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    pub struct PinnedVerifier { fingerprint: [u8; 32], provider: Arc<CryptoProvider> }
+
+    impl PinnedVerifier {
+        /// `fingerprint` is the lowercase hex SHA-256 of the certificate; `None` when it is not 64 hex digits.
+        pub fn new(fingerprint: &str, provider: Arc<CryptoProvider>) -> Option<Self> {
+            let fingerprint: [u8; 32] = super::from_hex(fingerprint)?.try_into().ok()?;
+            Some(Self { fingerprint, provider })
+        }
+    }
+
+    impl ServerCertVerifier for PinnedVerifier {
+        fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _name: &ServerName<'_>, _ocsp: &[u8], _now: UnixTime) -> Result<ServerCertVerified, Error> {
+            if super::sha256(end_entity.as_ref()) == self.fingerprint { Ok(ServerCertVerified::assertion()) } else { Err(Error::General("certificate does not match the pairing".into())) }
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.provider.signature_verification_algorithms.supported_schemes() }
+    }
+}
+
+/// SHA-256, for the certificate pin.
+pub fn sha256(data: &[u8]) -> [u8; 32] { sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(data)).into() }
+
+/// Lowercase hex, as fingerprints are written.
+pub fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
+
+/// The bytes lowercase or uppercase hex stands for, or `None` for anything else.
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 { return None; }
+    (0..text.len()).step_by(2).map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +294,17 @@ mod tests {
     fn names_and_ids_are_checked() {
         assert!(valid_device_name("小米 14") && !valid_device_name("") && !valid_device_name(" a") && !valid_device_name("a\nb") && !valid_device_name(&"a".repeat(61)));
         assert!(valid_id("0123456789abcdef") && !valid_id("short") && !valid_id("0123456789ABCDEF") && !valid_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn sha256_matches_the_reference_values() {
+        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(hex(&sha256(&[b'a'; 1000])), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+        assert_eq!(from_hex("00ffA0"), Some(vec![0, 255, 160]));
+        assert_eq!(from_hex("0"), None);
+        assert_eq!(from_hex("zz"), None);
+        assert_eq!(from_hex("é0"), None);
     }
 
     #[test]
