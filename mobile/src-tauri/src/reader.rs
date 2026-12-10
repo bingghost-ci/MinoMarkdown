@@ -143,6 +143,7 @@ impl Reader {
             match client::post(&endpoint, "pair", None, request.clone(), PAIR_TIMEOUT).await {
                 Ok(answer) => {
                     let reply: PairReply = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
+                    if !valid_reply(&reply) { return Err("IO_ERROR".into()); }
                     let computer = Computer {
                         id: reply.computer_id.clone(), name: reply.computer_name, addresses: pairing.addresses.clone(), port: pairing.port,
                         fingerprint: pairing.fingerprint.clone(), key: sealer.seal(&reply.key)?, last_address: Some(address.clone()), last_port: Some(pairing.port), manual: None, paired_at: now_seconds(),
@@ -284,6 +285,13 @@ impl Reader {
     }
 }
 
+/// What a Mac answers a pairing with must be fit to keep: its id names files of the offline cache and its key goes
+/// into a request header, so an answer that is not the Mac's own (or a broken one) is refused before anything is stored.
+fn valid_reply(reply: &PairReply) -> bool {
+    mino_remote_protocol::valid_id(&reply.computer_id) && mino_remote_protocol::valid_device_name(&reply.computer_name)
+        && (1..=128).contains(&reply.key.len()) && reply.key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 /// The file name a fetched asset is cached under: the last part of `/assets/<name>.woff2` or `.png`, a plain name.
 fn cached_asset_name(path: &str) -> Option<&str> {
     let name = path.strip_prefix("/assets/")?;
@@ -395,6 +403,15 @@ mod tests {
         (Reader::open(directory.clone()), directory)
     }
     fn nothing_found() -> Finder { Arc::new(Vec::new) }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_answer_that_is_not_fit_to_keep_is_refused() {
+        let (port, fingerprint) = fake::serve(|_| (200, r#"{"key":"k\r\nx-evil: 1","computerId":"../../escape","computerName":""}"#.into())).await;
+        let (reader, directory) = reader("bad-reply");
+        assert_eq!(reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap_err(), "IO_ERROR");
+        assert!(reader.computers().is_empty());
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn pairs_keeps_the_key_sealed_and_reads_until_removed() {
