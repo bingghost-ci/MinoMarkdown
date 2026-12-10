@@ -32,14 +32,18 @@ mkdir -p dist-apk
 if [ -n "${MINO_ANDROID_SIGNING_DIR:-}" ]; then
   [ -f "$MINO_ANDROID_SIGNING_DIR/mino-reader.jks" ] && [ -f "$MINO_ANDROID_SIGNING_DIR/mino-reader.jks.password" ] \
     || die 'MINO_ANDROID_SIGNING_DIR must hold mino-reader.jks and mino-reader.jks.password.'
-  ../node_modules/.bin/tauri android build --apk --target aarch64 --ci
   built=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
   output="dist-apk/Mino-Reader-$version-arm64.apk"
+  # Gradle updates an existing APK in place and leaves the old entries as dead space (a second debug build was twice
+  # the size); starting from no APK keeps it the size of what it holds.
+  rm -f "$built"
+  ../node_modules/.bin/tauri android build --apk --target aarch64 --ci
 else
   printf 'warning: MINO_ANDROID_SIGNING_DIR is not set; building a debug APK signed with the Android debug key.\n' >&2
-  ../node_modules/.bin/tauri android build --apk --target aarch64 --debug --ci
   built=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
   output="dist-apk/Mino-Reader-$version-arm64-debug.apk"
+  rm -f "$built"
+  ../node_modules/.bin/tauri android build --apk --target aarch64 --debug --ci
 fi
 [ -f "$built" ] || die "The build did not produce $built"
 cp "$built" "$output"

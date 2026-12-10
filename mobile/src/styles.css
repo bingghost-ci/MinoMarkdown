@@ -87,6 +87,8 @@ form button, .error button, .address .danger, .more { border: 1px solid var(--li
 .pdf-bar .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; padding: 0; border: 0; border-radius: 0.5rem; background: transparent; color: var(--ui-secondary); }
 .pdf-bar .icon-button:disabled { opacity: 0.4; }
 .pdf-bar .icon-button svg { width: 1.125rem; height: 1.125rem; }
+/* The bar sits at `left: 50%`, so on a phone it may only take half the width and "/ 3" broke onto two lines. */
+.pdf-bar { white-space: nowrap; }
 
 /* Search in a shared folder, and the notes over a page (T146): an offline copy, a file changed on the computer. */
 .search { display: flex; gap: 0.5rem; margin: 0.75rem 0; }

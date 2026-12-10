@@ -14,3 +14,6 @@ Symbols/
 
 # A library crate built for its tests only; the app pins its versions in src-tauri/Cargo.lock.
 /crates/*/Cargo.lock
+
+# Local hand-off material (acceptance screenshots, test shares); never committed.
+/tmp/
