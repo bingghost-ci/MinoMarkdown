@@ -12,7 +12,7 @@
     "windows": [{ "label": "main", "title": "Mino 阅读" }],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data: blob: mino-remote: http://mino-remote.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data: mino-remote: http://mino-remote.localhost; script-src 'self'; connect-src ipc: http://ipc.localhost",
-      "capabilities": ["main"]
+      "capabilities": ["main", "android"]
     }
   },
   "bundle": {

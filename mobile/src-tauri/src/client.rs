@@ -78,13 +78,39 @@ pub async fn call<T: serde::de::DeserializeOwned>(endpoint: &Endpoint, operation
     serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR".into())
 }
 
+/// A TLS server for the tests of this crate: each request goes to `answer`, which gets the operation, the key header
+/// and the body, and gives the status and body to send back.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod fake {
+    use super::provider;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A TLS server that answers every connection with `status` and `body`, and the SHA-256 of its certificate.
-    async fn server(status: &'static str, body: &'static str) -> (u16, String) {
+    pub struct Request { pub operation: String, pub key: Option<String>, pub version: Option<String>, pub body: String }
+    type Answer = Box<dyn Fn(Request) -> (u16, String) + Send + Sync>;
+
+    async fn read_request(tls: &mut (impl AsyncReadExt + Unpin)) -> Option<Request> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = tls.read(&mut chunk).await.ok()?;
+            if read == 0 { return None; }
+            buffer.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&buffer).into_owned();
+            let Some(end) = text.find("\r\n\r\n") else { continue };
+            let head = text[..end].to_owned();
+            let header = |name: &str| head.lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.trim().eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned()));
+            let length: usize = header("content-length").and_then(|value| value.parse().ok()).unwrap_or(0);
+            if buffer.len() < end + 4 + length { continue; }
+            let operation = head.split_whitespace().nth(1)?.trim_start_matches("/v1/").to_owned();
+            let body = String::from_utf8_lossy(&buffer[end + 4..end + 4 + length]).into_owned();
+            return Some(Request { operation, key: header("x-mino-key"), version: header("x-mino-protocol"), body });
+        }
+    }
+
+    /// Starts the server; gives its port and the SHA-256 of its certificate.
+    pub async fn serve(answer: impl Fn(Request) -> (u16, String) + Send + Sync + 'static) -> (u16, String) {
+        let answer: Arc<Answer> = Arc::new(Box::new(answer));
         let key = rcgen::KeyPair::generate().unwrap();
         let certificate = rcgen::CertificateParams::new(vec!["mino.local".to_owned()]).unwrap().self_signed(&key).unwrap();
         let fingerprint = mino_remote_protocol::hex(&mino_remote_protocol::sha256(certificate.der()));
@@ -95,21 +121,32 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let Ok(mut tls) = acceptor.accept(stream).await else { continue };
-                let mut buffer = vec![0u8; 4096];
-                let read = tls.read(&mut buffer).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&buffer[..read]).to_lowercase();
-                let body = if request.contains("x-mino-key: k") && request.contains("x-mino-protocol: 1") { body } else { "MISSING_HEADERS" };
-                let _ = tls.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
-                let _ = tls.shutdown().await;
+                let (acceptor, answer) = (acceptor.clone(), answer.clone());
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else { return };
+                    let Some(request) = read_request(&mut tls).await else { return };
+                    let (status, body) = answer(request);
+                    let _ = tls.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
             }
         });
         (port, fingerprint)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers `body` with `status` when the request carries the key `k` and the protocol version.
+    async fn server(status: u16, body: &'static str) -> (u16, String) {
+        fake::serve(move |request| if request.key.as_deref() == Some("k") && request.version.as_deref() == Some("1") { (status, body.to_owned()) } else { (400, "MISSING_HEADERS".to_owned()) }).await
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn only_the_paired_certificate_is_trusted() {
-        let (port, fingerprint) = server("200 OK", "hello").await;
+        let (port, fingerprint) = server(200, "hello").await;
         let endpoint = Endpoint { address: "127.0.0.1".into(), port, fingerprint: fingerprint.clone() };
         let answer = post(&endpoint, "info", Some("k"), b"{}".to_vec(), REQUEST_TIMEOUT).await.unwrap();
         assert_eq!(answer.body, b"hello");
@@ -121,7 +158,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_error_answer_becomes_its_code_and_silence_is_unreachable() {
-        let (port, fingerprint) = server("401 Unauthorized", "UNAUTHORIZED").await;
+        let (port, fingerprint) = server(401, "UNAUTHORIZED").await;
         let endpoint = Endpoint { address: "127.0.0.1".into(), port, fingerprint };
         assert_eq!(post(&endpoint, "info", Some("k"), Vec::new(), REQUEST_TIMEOUT).await.unwrap_err(), "UNAUTHORIZED");
         let closed = { let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); listener.local_addr().unwrap().port() };

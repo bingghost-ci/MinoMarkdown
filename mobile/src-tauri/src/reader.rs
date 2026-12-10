@@ -1,0 +1,352 @@
+//! What the page asks of the Rust side (T144): pairing with a Mac from its QR code, the paired Macs, and reading
+//! from one of them. The page never sees a key or an address it did not type; it names a Mac by its id and an
+//! operation from a fixed, read-only list.
+
+use crate::client::{self, Endpoint, UNREACHABLE};
+use crate::store::{self, Computer, Record};
+use mino_remote_protocol::{PairReply, PairRequest, Pairing, PROTOCOL_VERSION};
+use serde::Serialize;
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
+use tauri::{AppHandle, Manager, Runtime};
+
+/// The Mac waits up to two minutes for the user to answer its dialog, so pairing may take that long.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(150);
+/// Long enough for `watch`, which answers after 25 s with nothing.
+const WATCH_TIMEOUT: Duration = Duration::from_secs(40);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long trying a place may take when looking for a Mac.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+/// How long Bonjour is asked when the known addresses fail.
+const DISCOVERY_SECONDS: u32 = 3;
+/// What the page may ask a Mac. All are read-only; pairing has its own command.
+pub const OPERATIONS: &[&str] = &["info", "list", "file", "search", "watch"];
+
+/// Seals and unseals keys: the Android Keystore on a phone, nothing elsewhere (tests and development).
+pub trait Sealer: Send + Sync {
+    fn seal(&self, plain: &str) -> Result<String, String>;
+    fn unseal(&self, sealed: &str) -> Result<String, String>;
+}
+
+/// For the Rust tests and the desktop development build only; never used on a phone.
+#[cfg(not(target_os = "android"))]
+pub struct Unsealed;
+#[cfg(not(target_os = "android"))]
+impl Sealer for Unsealed {
+    fn seal(&self, plain: &str) -> Result<String, String> { Ok(format!("plain:{plain}")) }
+    fn unseal(&self, sealed: &str) -> Result<String, String> { sealed.strip_prefix("plain:").map(str::to_owned).ok_or_else(|| "KEYSTORE_FAILED".into()) }
+}
+
+#[cfg(target_os = "android")]
+struct Keystore<R: Runtime>(AppHandle<R>);
+#[cfg(target_os = "android")]
+impl<R: Runtime> Sealer for Keystore<R> {
+    fn seal(&self, plain: &str) -> Result<String, String> { self.0.state::<mino_reader_device::Device<R>>().seal(plain) }
+    fn unseal(&self, sealed: &str) -> Result<String, String> {
+        if sealed.starts_with("plain:") { return Err("KEYSTORE_FAILED".into()); }
+        self.0.state::<mino_reader_device::Device<R>>().unseal(sealed)
+    }
+}
+
+pub fn sealer<R: Runtime>(_app: &AppHandle<R>) -> Box<dyn Sealer> {
+    #[cfg(target_os = "android")]
+    return Box::new(Keystore(_app.clone()));
+    #[cfg(not(target_os = "android"))]
+    Box::new(Unsealed)
+}
+
+/// Looks for Macs with Bonjour, as `(id, address, port)`; blocks for seconds. Tests give their own.
+pub type Finder = Arc<dyn Fn() -> Vec<(String, String, u16)> + Send + Sync>;
+
+/// The Macs Bonjour finds now. Nothing off Android.
+fn discover<R: Runtime>(_app: &AppHandle<R>) -> Vec<(String, String, u16)> {
+    #[cfg(target_os = "android")]
+    {
+        let found = _app.state::<mino_reader_device::Device<R>>().discover(DISCOVERY_SECONDS, mino_remote_protocol::SERVICE_TYPE).unwrap_or_default();
+        return found.into_iter().flat_map(|mac| mac.addresses.into_iter().map(move |address| (mac.id.clone(), address, mac.port))).collect();
+    }
+    #[cfg(not(target_os = "android"))]
+    { let _ = DISCOVERY_SECONDS; Vec::new() }
+}
+
+fn device_name<R: Runtime>(_app: &AppHandle<R>) -> String {
+    #[cfg(target_os = "android")]
+    if let Some(name) = _app.state::<mino_reader_device::Device<R>>().device_name() {
+        let name: String = name.chars().filter(|character| !character.is_control()).take(64).collect();
+        if mino_remote_protocol::valid_device_name(&name) { return name; }
+    }
+    "Android".into()
+}
+
+fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    // The same system randomness TLS uses.
+    if client::provider().secure_random.fill(&mut bytes).is_err() { return format!("phone-{:016x}", std::process::id()); }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn now_seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0) }
+
+/// The paired Macs and, for each, the place it answered at in this run of the app with its unsealed key.
+pub struct Reader { path: PathBuf, record: Mutex<Record>, live: Mutex<HashMap<String, (Endpoint, String)>> }
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerView { pub id: String, pub name: String, pub address: Option<String> }
+
+fn view_of(computer: &Computer) -> ComputerView {
+    let address = computer.last_address.as_ref().map(|address| if address.contains(':') { format!("[{address}]:{}", computer.last_port.unwrap_or(computer.port)) } else { format!("{address}:{}", computer.last_port.unwrap_or(computer.port)) });
+    ComputerView { id: computer.id.clone(), name: computer.name.clone(), address }
+}
+
+impl Reader {
+    pub fn open(directory: PathBuf) -> Self {
+        let path = store::record_path(&directory);
+        let record = Record::load(&path, random_id);
+        Self { path, record: Mutex::new(record), live: Mutex::new(HashMap::new()) }
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut Record) -> Result<T, String>) -> Result<T, String> {
+        let mut record = self.record.lock().map_err(|_| "IO_ERROR")?;
+        let mut next = record.clone();
+        let result = change(&mut next)?;
+        next.save(&self.path)?;
+        *record = next;
+        Ok(result)
+    }
+
+    fn computer(&self, id: &str) -> Result<Computer, String> { self.record.lock().map_err(|_| "IO_ERROR")?.get(id).cloned() }
+
+    pub fn computers(&self) -> Vec<ComputerView> { self.record.lock().map(|record| record.computers.iter().map(view_of).collect()).unwrap_or_default() }
+
+    /// Pairs with the Mac a QR code names: tries its addresses in turn, sends the code and this phone's name, and
+    /// waits for the user to say yes on the Mac. The certificate must be the one the code named.
+    pub async fn pair(&self, text: &str, name: String, sealer: &dyn Sealer) -> Result<ComputerView, String> {
+        let pairing = Pairing::decode(text).ok_or("INVALID_PAIRING")?;
+        if pairing.protocol > PROTOCOL_VERSION { return Err("UPGRADE_MOBILE".into()); }
+        if pairing.protocol < PROTOCOL_VERSION { return Err("UPGRADE_DESKTOP".into()); }
+        let device_id = self.record.lock().map_err(|_| "IO_ERROR")?.device_id.clone();
+        let request = serde_json::to_vec(&PairRequest { code: pairing.code.clone(), device_name: name, device_id }).map_err(|_| "IO_ERROR")?;
+        let mut last_error = UNREACHABLE.to_owned();
+        for address in &pairing.addresses {
+            let endpoint = Endpoint { address: address.clone(), port: pairing.port, fingerprint: pairing.fingerprint.clone() };
+            match client::post(&endpoint, "pair", None, request.clone(), PAIR_TIMEOUT).await {
+                Ok(answer) => {
+                    let reply: PairReply = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
+                    let computer = Computer {
+                        id: reply.computer_id.clone(), name: reply.computer_name, addresses: pairing.addresses.clone(), port: pairing.port,
+                        fingerprint: pairing.fingerprint.clone(), key: sealer.seal(&reply.key)?, last_address: Some(address.clone()), last_port: Some(pairing.port), manual: None, paired_at: now_seconds(),
+                    };
+                    let view = view_of(&computer);
+                    self.update(|record| record.put(computer))?;
+                    if let Ok(mut live) = self.live.lock() { live.insert(reply.computer_id, (endpoint, reply.key)); }
+                    return Ok(view);
+                }
+                // Another address may be the one this network reaches; any other answer is the Mac's.
+                Err(code) if code == UNREACHABLE || code == client::CERTIFICATE_MISMATCH => last_error = code,
+                Err(code) => return Err(code),
+            }
+        }
+        Err(last_error)
+    }
+
+    pub fn forget(&self, id: &str) -> Result<(), String> {
+        if let Ok(mut live) = self.live.lock() { live.remove(id); }
+        self.update(|record| { record.forget(id); Ok(()) })
+    }
+
+    /// Remembers an address the user typed and tries it at once.
+    pub async fn set_address(&self, finder: Finder, id: &str, typed: &str, sealer: &dyn Sealer) -> Result<ComputerView, String> {
+        let port = self.computer(id)?.port;
+        let manual = store::parse_address(typed, port)?;
+        self.update(|record| { record.get_mut(id)?.manual = Some(manual); Ok(()) })?;
+        if let Ok(mut live) = self.live.lock() { live.remove(id); }
+        self.find(finder, id, sealer).await?;
+        Ok(view_of(&self.computer(id)?))
+    }
+
+    /// Where the Mac answers now, trying the places in `store::candidates` in turn; the one that answers is
+    /// remembered. A place whose certificate is another one is skipped: it is not this Mac.
+    async fn find(&self, finder: Finder, id: &str, sealer: &dyn Sealer) -> Result<(Endpoint, String), String> {
+        let computer = self.computer(id)?;
+        let key = sealer.unseal(&computer.key)?;
+        let probe = |address: String, port: u16| {
+            let endpoint = Endpoint { address, port, fingerprint: computer.fingerprint.clone() };
+            let key = key.clone();
+            async move { client::post(&endpoint, "info", Some(&key), b"{}".to_vec(), PROBE_TIMEOUT).await.map(|_| endpoint) }
+        };
+        let mut last_error = UNREACHABLE.to_owned();
+        let mut tried = Vec::new();
+        for round in 0..2 {
+            // Bonjour only when what is known fails: it takes seconds.
+            let found: Vec<(String, u16)> = if round == 0 { Vec::new() } else {
+                let (finder, wanted) = (finder.clone(), computer.id.clone());
+                tauri::async_runtime::spawn_blocking(move || finder()).await.unwrap_or_default().into_iter().filter(|(found, ..)| *found == wanted).map(|(_, address, port)| (address, port)).collect()
+            };
+            for (address, port) in store::candidates(&computer, &found) {
+                if tried.contains(&(address.clone(), port)) { continue; }
+                tried.push((address.clone(), port));
+                match probe(address.clone(), port).await {
+                    Ok(endpoint) => {
+                        let _ = self.update(|record| { let stored = record.get_mut(id)?; stored.last_address = Some(address); stored.last_port = Some(port); Ok(()) });
+                        if let Ok(mut live) = self.live.lock() { live.insert(id.to_owned(), (endpoint.clone(), key.clone())); }
+                        return Ok((endpoint, key));
+                    }
+                    Err(code) if code == UNREACHABLE || code == client::CERTIFICATE_MISMATCH => last_error = code,
+                    // The Mac answered: removed, or of another version. Looking further would not help.
+                    Err(code) => return Err(code),
+                }
+            }
+        }
+        Err(last_error)
+    }
+
+    /// One read-only request to a Mac. When the place it answered at stops answering, it is looked for again once.
+    pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
+        if !OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
+        let body = serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?;
+        let timeout = if operation == "watch" { WATCH_TIMEOUT } else { READ_TIMEOUT };
+        let known = self.live.lock().map_err(|_| "IO_ERROR")?.get(id).cloned();
+        let answer = match known {
+            Some((endpoint, key)) => match client::post(&endpoint, operation, Some(&key), body.clone(), timeout).await {
+                Err(code) if code == UNREACHABLE => None,
+                other => Some(other),
+            },
+            None => None,
+        };
+        let answer = match answer {
+            Some(answer) => answer,
+            None => {
+                let (endpoint, key) = self.find(finder, id, sealer).await?;
+                client::post(&endpoint, operation, Some(&key), body, timeout).await
+            }
+        }?;
+        serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR".into())
+    }
+}
+
+// Commands. Each one names a Mac by id; none takes a key, a fingerprint or a path outside the protocol's rules.
+
+#[tauri::command]
+pub fn reader_computers(reader: tauri::State<'_, Reader>) -> Vec<ComputerView> { reader.computers() }
+
+#[tauri::command]
+pub async fn reader_pair<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, text: String) -> Result<ComputerView, String> {
+    let name = { let app = app.clone(); tauri::async_runtime::spawn_blocking(move || device_name(&app)).await.unwrap_or_else(|_| "Android".into()) };
+    let sealer = sealer(&app);
+    reader.pair(&text, name, sealer.as_ref()).await
+}
+
+#[tauri::command]
+pub fn reader_forget(reader: tauri::State<'_, Reader>, id: String) -> Result<(), String> { reader.forget(&id) }
+
+#[tauri::command]
+pub async fn reader_set_address<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, address: String) -> Result<ComputerView, String> {
+    let sealer = sealer(&app);
+    reader.set_address(finder(&app), &id, &address, sealer.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn reader_request<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, operation: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    let sealer = sealer(&app);
+    reader.request(finder(&app), &id, &operation, &body, sealer.as_ref()).await
+}
+
+fn finder<R: Runtime>(app: &AppHandle<R>) -> Finder { let app = app.clone(); Arc::new(move || discover(&app)) }
+
+pub fn manage<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let directory = app.path().app_data_dir().map_err(|_| "IO_ERROR")?;
+    app.manage(Reader::open(directory));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::fake;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MAC: &str = "0123456789abcdef01234567";
+
+    /// A Mac that pairs a phone sending `code`, then answers `info` and `list` to its key only. `removed` makes it
+    /// forget the phone, as the settings page does.
+    async fn mac(removed: Arc<AtomicBool>) -> (u16, String) {
+        fake::serve(move |request| match request.operation.as_str() {
+            "pair" if request.body.contains("\"code\":\"ABCDEFGHJK\"") && request.body.contains("\"deviceName\":\"Pixel 6\"") => (200, format!(r#"{{"key":"secret-key","computerId":"{MAC}","computerName":"书房的 Mac"}}"#)),
+            "pair" => (403, "PAIRING_DENIED".into()),
+            _ if request.key.as_deref() != Some("secret-key") || removed.load(Ordering::SeqCst) => (401, "UNAUTHORIZED".into()),
+            "info" => (200, r#"{"name":"书房的 Mac","roots":[]}"#.into()),
+            "list" => (200, format!(r#"{{"echo":{}}}"#, request.body)),
+            _ => (400, "INVALID_REQUEST".into()),
+        }).await
+    }
+
+    fn pairing(port: u16, fingerprint: &str, addresses: &[&str]) -> String {
+        Pairing { protocol: PROTOCOL_VERSION, name: "书房的 Mac".into(), addresses: addresses.iter().map(|address| address.to_string()).collect(), port, fingerprint: fingerprint.into(), code: "ABCDEFGHJK".into() }.encode()
+    }
+
+    fn reader(name: &str) -> (Reader, PathBuf) {
+        let directory = std::env::temp_dir().join(format!("mino-reader-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        (Reader::open(directory.clone()), directory)
+    }
+    fn nothing_found() -> Finder { Arc::new(Vec::new) }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pairs_keeps_the_key_sealed_and_reads_until_removed() {
+        let removed = Arc::new(AtomicBool::new(false));
+        let (port, fingerprint) = mac(removed.clone()).await;
+        let (reader, directory) = reader("pair");
+        // The first address is not this network's; the second answers.
+        let view = reader.pair(&pairing(port, &fingerprint, &["192.0.2.1", "127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        assert_eq!(view, ComputerView { id: MAC.into(), name: "书房的 Mac".into(), address: Some(format!("127.0.0.1:{port}")) });
+        let stored = std::fs::read_to_string(store::record_path(&directory)).unwrap();
+        assert!(stored.contains("plain:secret-key"), "the test sealer marks what it sealed");
+        assert!(!stored.contains("\"secret-key\""));
+
+        let listed = reader.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "" }), &Unsealed).await.unwrap();
+        assert_eq!(listed["echo"]["root"], "r");
+        assert_eq!(reader.request(nothing_found(), MAC, "pair", &serde_json::json!({}), &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
+
+        // A new start of the app has only the file: it finds the Mac at its last address with the sealed key.
+        let again = Reader::open(directory.clone());
+        assert_eq!(again.computers(), vec![view]);
+        assert!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.is_ok());
+
+        removed.store(true, Ordering::SeqCst);
+        assert_eq!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.unwrap_err(), "UNAUTHORIZED");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wrong_code_or_certificate_does_not_pair() {
+        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+        let (reader, directory) = reader("refuse");
+        assert_eq!(reader.pair(&pairing(port, &"0".repeat(64), &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap_err(), client::CERTIFICATE_MISMATCH);
+        assert_eq!(reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "其他手机".into(), &Unsealed).await.unwrap_err(), "PAIRING_DENIED");
+        assert_eq!(reader.pair("mino-reader:{}", "Pixel 6".into(), &Unsealed).await.unwrap_err(), "INVALID_PAIRING");
+        assert!(reader.computers().is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mac_that_moved_is_found_by_bonjour_or_a_typed_address() {
+        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+        let (reader, directory) = reader("moved");
+        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        // The Mac is no longer where it was paired; nothing else is known.
+        reader.update(|record| { let mac = record.get_mut(MAC)?; mac.addresses = vec!["192.0.2.1".into()]; mac.last_address = None; Ok(()) }).unwrap();
+        let fresh = Reader::open(directory.clone());
+        assert_eq!(fresh.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.unwrap_err(), UNREACHABLE);
+        // Bonjour finds it, but only under its own id.
+        let elsewhere: Finder = Arc::new(move || vec![("another-mac-00000000000".into(), "127.0.0.1".into(), 1), (MAC.into(), "127.0.0.1".into(), port)]);
+        assert!(fresh.request(elsewhere, MAC, "info", &serde_json::json!({}), &Unsealed).await.is_ok());
+        assert_eq!(fresh.computers()[0].address, Some(format!("127.0.0.1:{port}")));
+
+        let typed = Reader::open(directory.clone());
+        typed.update(|record| { record.get_mut(MAC)?.last_address = None; Ok(()) }).unwrap();
+        assert_eq!(typed.set_address(nothing_found(), MAC, "mac.local", &Unsealed).await.unwrap_err(), "INVALID_ADDRESS");
+        let view = typed.set_address(nothing_found(), MAC, &format!("127.0.0.1:{port}"), &Unsealed).await.unwrap();
+        assert_eq!(view.address, Some(format!("127.0.0.1:{port}")));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}

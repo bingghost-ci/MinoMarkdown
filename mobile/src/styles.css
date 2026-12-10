@@ -3,19 +3,48 @@
   --paper: #fbfaf7;
   --ink: #23221f;
   --muted: #6d6a63;
+  --line: #e4e0d8;
+  --raised: #ffffff;
   --accent: #8a5a2b;
+  --accent-ink: #ffffff;
+  --danger: #b3261e;
   font-family: -apple-system, "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", system-ui, sans-serif;
   background: var(--paper);
   color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --paper: #1d1c1a; --ink: #e8e4dc; --muted: #a29d93; --accent: #d39a62; }
+  :root { --paper: #1d1c1a; --ink: #e8e4dc; --muted: #a29d93; --line: #34322e; --raised: #262522; --accent: #d39a62; --accent-ink: #1d1c1a; --danger: #f2b8b5; }
 }
 html, body, #root { margin: 0; min-height: 100%; }
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.welcome { max-width: 28rem; margin: 0 auto; padding: 18vh 1.5rem 2rem; }
+button, input, textarea { font: inherit; color: inherit; }
+.screen { max-width: 40rem; margin: 0 auto; padding: 0 1.25rem 2rem; }
+.welcome { padding-top: 12vh; }
 .welcome h1 { font-size: 1.75rem; font-weight: 600; margin: 0 0 0.75rem; }
-.welcome p { line-height: 1.6; margin: 0 0 1.5rem; }
-.welcome .hint { color: var(--muted); font-size: 0.875rem; }
-button.primary { display: block; width: 100%; padding: 0.875rem 1rem; border: 0; border-radius: 0.75rem; background: var(--accent); color: #fff; font: inherit; font-size: 1rem; }
+.welcome p { line-height: 1.6; margin: 0 0 1.25rem; }
+.hint { color: var(--muted); font-size: 0.875rem; line-height: 1.6; }
+h2 { margin: 1.75rem 0 0.5rem; color: var(--muted); font-size: 0.8125rem; font-weight: 500; }
+button.primary { display: flex; align-items: center; justify-content: center; gap: 0.5rem; width: 100%; padding: 0.875rem 1rem; border: 0; border-radius: 0.75rem; background: var(--accent); color: var(--accent-ink); font-size: 1rem; }
 button.primary:disabled { opacity: 0.6; }
+details { margin-top: 0.5rem; }
+summary { color: var(--muted); font-size: 0.875rem; padding: 0.5rem 0; }
+form { display: flex; gap: 0.5rem; align-items: flex-start; }
+textarea, input[type="text"] { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.5rem 0.625rem; background: var(--raised); font-size: 0.875rem; }
+form button, .error button, .address .danger, .more { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.5rem 0.875rem; background: var(--raised); }
+.address .danger { margin-top: 0.75rem; color: var(--danger); }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 0.25rem; margin: 0 -1.25rem; padding: 0.5rem 0.75rem; background: var(--paper); border-bottom: 1px solid var(--line); }
+.bar h1 { overflow: hidden; margin: 0; font-size: 1.0625rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.back { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border: 0; background: none; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { border-bottom: 1px solid var(--line); }
+.list li > button { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 3.25rem; border: 0; padding: 0.5rem 0; background: none; text-align: left; }
+.list li > button > svg { flex: none; width: 1.25rem; height: 1.25rem; color: var(--muted); }
+.list li > button > span { display: flex; flex: 1; flex-direction: column; gap: 0.125rem; min-width: 0; }
+.list strong { overflow: hidden; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.list small { color: var(--muted); font-size: 0.75rem; }
+.more { display: block; margin: 1rem auto; }
+.error { position: sticky; top: 0; z-index: 2; margin: 0 -1.25rem; padding: 0.75rem 1.25rem; background: var(--raised); border-bottom: 1px solid var(--danger); color: var(--danger); font-size: 0.875rem; line-height: 1.5; }
+.error p { margin: 0 0 0.5rem; }
+.row { display: flex; gap: 0.5rem; justify-content: flex-end; }
+.plain { white-space: pre-wrap; word-break: break-word; font-size: 0.875rem; line-height: 1.6; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record locked Rust dependency license metadata for the macOS arm64 build."""
+"""Record locked Rust dependency license metadata for the macOS app and Mino Reader for Android."""
 
 import json
 import subprocess
@@ -7,12 +7,18 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST_DIR = ROOT / "src-tauri"
-OUTPUT = ROOT / "doc/licenses/rust-dependency-licenses.tsv"
-TARGET = "aarch64-apple-darwin"
+BUILDS = (
+    (ROOT / "src-tauri", "aarch64-apple-darwin", ROOT / "doc/licenses/rust-dependency-licenses.tsv"),
+    (ROOT / "mobile/src-tauri", "aarch64-linux-android", ROOT / "doc/licenses/mobile-rust-dependency-licenses.tsv"),
+)
 
 
 def main() -> None:
+    for manifest_dir, target, output in BUILDS:
+        inventory(manifest_dir, target, output)
+
+
+def inventory(MANIFEST_DIR: Path, TARGET: str, OUTPUT: Path) -> None:
     metadata = json.loads(
         subprocess.check_output(
             [
