@@ -818,6 +818,61 @@ G01–G29 分别对应 T01–T29，每项命令可独立复制到支持 Goals �
 | --- | --- | --- | --- |
 | G139 | T139 | T138 | 粘贴路径打开文件或文件夹 |
 
+## G140–G147 手机查看（Android 先行）
+
+2026-12-10 用户提出做移动端应用，在局域网里用手机查看电脑上的文档，先做 Android；看过[方案草稿](11-移动端查看方案.md)后确认五点（只读、只共享选定文件夹、手机上排版、防空闲睡眠选项默认关、应用名“Mino 阅读”），并要求依赖只从官方渠道取、可用本机 Android SDK、adb、模拟器和真机自测。对应 T140–T147，完成条件见[开发计划](03-开发计划.md)，状态见[进度表](06-开发进度.md)。
+
+本批另加两条约束，写进了每条命令：新依赖只从 crates.io、npm 官方源、rustup、Google 的 Android SDK 与 Maven、Gradle 官方发行取得，不使用第三方仓库里预编译的二进制，版本锁定并在进度表列出来源；手机端用 adb、模拟器和连着的真机自测（截图用 `adb exec-out screencap` 核对），Mac 上不模拟鼠标键盘，需要在 Mac 上点击或靠人眼判断的项写进 §8AA 手动清单。
+
+| Goal | 对应任务 | 依赖 | 目标 |
+| --- | --- | --- | --- |
+| G140 | T140 | T139 | Mac 端共享文件夹授权与只读读取层（不联网） |
+| G141 | T141 | T140 | Mac 端局域网 HTTPS 服务、证书钉扎、扫码配对与 Bonjour 发现 |
+| G142 | T142 | T141 | 设置“手机查看”页、状态栏指示、防空闲睡眠选项 |
+| G143 | T143 | T140 | Android 工程“Mino 阅读”、构建脚本、固定签名、关闭的 webview 权限 |
+| G144 | T144 | T141、T143 | 手机扫码配对、发现电脑、浏览共享文件夹 |
+| G145 | T145 | T144 | 手机阅读页：Markdown、文本、代码、PDF、图片与阅读设置 |
+| G146 | T146 | T145 | 手机离线副本、更新提示、阅读位置、最近与搜索 |
+| G147 | T147 | T142、T146 | 双端联调、安全检查、文档与手动验收清单 |
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T140 共享文件夹授权与只读读取层」实现协议 crate crates/remote-protocol 和 src-tauri/src/remote/ 的共享根与只读读取，这一项不监听任何端口。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束（依赖只取官方渠道、不用第三方仓库里的预编译二进制）。复用 fs/mod.rs 的目录句柄与 …_at 函数、file_kinds.rs、text_encoding.rs、bounded_file.rs，搜索与桌面共用 search_at。完成后运行 cargo test --lib --manifest-path src-tauri/Cargo.toml、cargo clippy --lib --tests --manifest-path src-tauri/Cargo.toml、cargo check --locked --offline --manifest-path src-tauri/Cargo.toml、npm run typecheck、npm run test，把实际结果写入进度表；不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T141 局域网服务、证书、配对与发现」实现 Mac 端的局域网 HTTPS 服务（只绑定局域网地址）、rcgen 证书与钥匙串私钥、一次性配对码与原生 NSAlert 批准、钥匙校验、系统 dns_sd 广播、v1 全部只读接口与 /v1/watch 长轮询，以及开发联调用的 src-tauri/examples/remote_dev_server.rs。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。新依赖只取自 crates.io 并用 = 锁定，发布版不得有任何跳过批准的开关。完成后运行 cargo test --lib、cargo clippy --lib --tests、cargo check --locked --offline（均带 --manifest-path src-tauri/Cargo.toml）、npm run test、npm run build，并把 cargo tree 中新增依赖及来源列入进度表；不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T142 “手机查看”设置页、状态指示与防空闲睡眠」实现设置窗口的“手机查看”页（按需加载）、共享文件夹的选择与移除、Rust 生成的二维码、已配对手机的列表与移除、文档窗口状态栏指示，以及默认关闭的“开着手机查看时不让 Mac 空闲睡眠”（IOKit 电源断言）。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。新命令以 require_app_window 开头，settings.rs 与 readingSettings.ts 的新字段由测试比较，文字同时改 i18n.ts 与 native_menu.rs，并在 CLAUDE.md 架构说明里补上手机查看。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build（入口包不超预算），把实际结果写入进度表；Mac 端界面不做鼠标键盘自动操作，实机项记 PENDING 并写进 §8AA 手动清单，不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T143 Android 工程、构建、签名与安全边界」在 mobile/ 建立 Tauri 2 Android 应用“Mino 阅读”（标识 app.mino.reader，最低 API 26，arm64-v8a 与 x86_64），引用仓库的 src/core 与 src/features，webview 的 CSP 与能力表保持关闭，搭好 mino-remote: 协议与 rustls 指纹钉扎客户端的骨架，写 mobile/build-android.sh，签名钥匙目录取自环境变量 MINO_ANDROID_SIGNING_DIR（未设置时调试签名并警告，钥匙不进仓库、不打印），clean.sh 清理 mobile 产物，版本一致性测试加入 mobile。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束：Android SDK 用 /Users/bobby/Android/SDK、NDK 29、JDK 17，Rust 目标用 rustup 安装，Gradle wrapper 只指向官方发行并带 distributionSha256Sum。完成后构建 APK，在模拟器上 adb install 并启动，用 adb exec-out screencap 截图核对首屏；运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果与新依赖来源写入进度表；不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T144 扫码配对、发现电脑与文件树」实现手机端的扫码（Tauri 官方 barcode-scanner 插件）、指纹核对与配对、钥匙存 Android Keystore 加密的文件、NsdManager 发现电脑（持 MulticastLock）及上次地址与手输地址的回退、首页（最近与电脑列表）、共享根与文件树、各种连不上的提示。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。用 cargo run --example remote_dev_server 共享一个临时测试目录，在模拟器上手输地址走通配对与浏览，再在连着的真机上走通扫码与自动发现，过程用 adb 截图核对。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果写入进度表；要人眼判断的项写进 §8AA 手动清单，不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T145 阅读页」实现手机端阅读：Markdown 走 renderExport 管线（KaTeX、Mermaid 与 finished，图片经 mino-remote:），文本与代码走 src/features/text/，PDF 用 pdfjs-dist 经 /v1/range 取字节，目录，“阿”面板（风格、版式、字号、日夜间，默认取电脑设置），字体只随包带默认几套、其余经 /v1/asset 取回缓存。共享代码中依赖桌面的地方抽成参数，桌面行为不变。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。用 remote_dev_server 共享 tests/fixtures/markdown 的 F01–F05 与 tests/fixtures/formats 的样本，在模拟器和真机上逐个打开并用 adb 截图核对无错位、无空白、图表与公式完整。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果写入进度表；16 种风格与图表风格的观感抽查写进 §8AA 手动清单，不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T146 离线副本、更新提示、阅读位置、最近与搜索」实现手机端按“电脑 + 根 + 相对路径”的原文与图片缓存（总量上限、删最旧）、离线打开并标明副本、/v1/watch 更新提示、阅读位置与最近列表、文件夹内搜索。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。在模拟器上停掉 remote_dev_server 后确认刚读过的文件仍可读，改动测试目录里的文件后确认出现更新提示，均用 adb 截图核对。完成后运行 npm run typecheck、npm run test、cargo test --lib --manifest-path src-tauri/Cargo.toml、npm run build，把实际结果写入进度表；不虚报通过。
+```
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中按 doc/03-开发计划.md 的「T147 双端联调、安全检查、文档与验收准备」完成真 Mino 与真机的全流程联调；在同网段用 curl 做无钥匙访问、伪造证书、重放过期配对码、根外路径与符号链接、超大请求等安全检查，把命令与结果精炼汇总到 doc/evidence/T147-remote-security.md（不提交原始日志）；核对 APK 与 Mino 的签名；更新 README.md、README.en.md 与 CHANGELOG；整理 doc/05-验收与发布.md §8AA 的手动验收清单，只留需要在 Mac 上点击或要人眼判断的项。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，并遵守本文件的通用约束与 G140–G147 的两条约束。不运行 ./install.sh，Mac 上不模拟鼠标键盘。完成后运行 npm run typecheck、npm run test、cargo test --lib、cargo clippy --lib --tests（带 --manifest-path src-tauri/Cargo.toml）、npm run build，把实际结果写入进度表；不虚报通过。
+```
+
+连续执行 G140–G147（一个目标内逐项推进，不创建子 Goal）：
+
+```text
+/goal 在 /Users/bobby/Code/software/MinoMarkdown 中，按 doc/04-Goal命令列表.md 的 G140–G147 依次完成“手机查看”的全部开发（顺序 G140、G141、G143、G142、G144、G145、G146、G147）。先读 CLAUDE.md、doc/11-移动端查看方案.md、doc/01-产品方案.md §3.35、doc/02-技术设计.md §46、doc/03-开发计划.md 的 T140–T147、doc/05-验收与发布.md §8AA 和 doc/06-开发进度.md，核对当前源码，已完成的项先复核不重做。每轮读取该项的完整命令，作为本目标内的工作执行；遵守本文件的通用约束与 G140–G147 的两条约束（依赖只取官方渠道、不用第三方仓库里的预编译二进制；手机端用 adb、模拟器和真机自测，Mac 上不模拟鼠标键盘）。每项自测按检查点最多 3 次，仍失败则记录命令、输出与影响后继续不依赖它的工作。每项完成后更新进度表，区分 codeComplete、automatedVerified、nativeVerified 与 accepted，随即进行下一项，不逐项询问用户。全部完成后给出交接报告与 §8AA 手动验收清单，未执行的实机项保持 PENDING。
+```
+
 ## 连续开发总 Goal（逐项读取列表）
 
 此命令只负责开发阶段。每轮读取 G01–G29 的当前任务，依据代码依赖推进；已实现的任务先复核，不重复开发。最终原生验收层级与 Gate 留待集中测试，不能虚报 PASS。单项命令和本总 Goal 共用进度表，不创建嵌套 Goal。
