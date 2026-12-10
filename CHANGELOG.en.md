@@ -4,6 +4,17 @@
 
 What changed in Mino for the people who use it, by version. Versions follow [Semantic Versioning](https://semver.org/): a fix raises the third number, a new feature the second, an incompatible change the first.
 
+## Unreleased
+
+### Added
+
+- **Phone Viewing** (off by default): share folders and turn it on in Settings › Phone Viewing, and an Android phone on the same Wi‑Fi reads them, read-only, with the new app Mino Reader after scanning a code. Pages look as on the Mac (styles, layouts, alerts, contents, code colors, Mermaid, math, images, text and source files, PDFs); the "Aa" panel changes style, size and day/night on the phone alone. The phone remembers where you left each file, keeps offline copies of what you read, offers a refresh when the Mac's file changes, and searches a shared folder.
+- Pairing needs the code and your "Allow" on the Mac; the connection is encrypted and the phone trusts only the certificate it paired with; paths outside a shared folder, symbolic links and hidden files are refused; a removed phone can no longer connect. An option keeps the Mac from idle sleep during Phone Viewing, and the status bar shows when a phone is reading.
+
+### Fixed
+
+- A font an export cannot read is no longer embedded as a web page (Tauri answers an unknown path with the entry page).
+
 ## 1.1.0 — 2026-11-21
 
 A round of typography learned from Typora's theme gallery (the ideas only; the rules and colors are Mino's own), and fixes for data safety across windows. The automated tests pass. How it looks on screen and the native behavior have not been checked on a device yet.

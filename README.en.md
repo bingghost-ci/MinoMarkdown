@@ -12,7 +12,8 @@ Plans, reports, reading notes, technical documents: nearly everything an AI writ
 - **Diagrams and code get the same care**: Mermaid diagrams in eight looks, including the hand-drawn Marker, Pencil, Chalk and Fountain Pen; code highlighting in seven color schemes, or colors you set role by role.
 - **Edit where you read**: press `⌘⇧R` to edit the typeset page itself, WYSIWYG; pasted images go into an `assets/` folder beside the document when you save.
 - **More than Markdown**: 55 file extensions in all. Markdown; plain text, with UTF-8, UTF-16, GB18030 and Big5 recognized; 50 kinds of source and configuration files such as JSON, YAML, Python, Rust and Swift, with highlighting and line numbers, and CSV/TSV shown as tables; and read-only PDF.
-- **Offline by default**: the AI assistant is the only feature that goes online, and it is off until you turn it on. Your documents stay on your own computer.
+- **Keep reading on your phone**: with Phone Viewing on, an Android phone on the same Wi‑Fi reads the folders you share with Mino Reader, laid out as on the Mac, and files read once stay readable offline.
+- **Offline by default**: the AI assistant and Phone Viewing are the only features that go online, and both are off until you turn them on. Your documents stay on your own computer.
 
 > **Platforms**: Mino is built on Tauri 2. The interface and most of the Rust code are cross-platform, and the Rust side has fallbacks for platforms other than macOS, so in principle it can be built for Windows and Linux. So far, however, it has **only been compiled and used on macOS on Apple Silicon (M4)**: it has never been compiled for Windows or Linux, and the build scripts accept only an arm64 Mac. PDF export and printing, keeping the API key in the Keychain, listing system fonts and the Finder integration are macOS implementations, and would be missing or reduced elsewhere.
 
@@ -75,12 +76,20 @@ A Mermaid code block is drawn as a diagram, in one of eight looks: On the Page, 
 - For selected text: explain, translate, rewrite, continue.
 - Works with DeepSeek, OpenAI and other OpenAI-compatible services, with your own API key.
 
+**Phone Viewing (optional, off by default)**
+- While the Mac is busy, read its documents on an Android phone with Mino Reader, on the same Wi‑Fi. Read-only.
+- In Settings › Phone Viewing, choose the folders to share and turn it on; scan the code shown there with the phone and click "Allow" in the dialog on the Mac. The phone finds the Mac again by itself afterwards.
+- Pages look as on the Mac: 16 styles, layouts, alerts, contents, code colors, Mermaid, math and images; text and source files are highlighted, PDFs page and zoom. The "Aa" panel changes style, size and day/night on the phone alone; by default it follows the Mac.
+- The phone remembers where you left each file, keeps an offline copy of what you read (marked as such when the Mac is away), offers a refresh when the Mac's file changes, and searches a shared folder.
+- An option keeps the Mac from idle sleep while Phone Viewing is on; it is off by default.
+
 ## Your documents are safe
 
 - **Offline by default.** With AI off, the app sends no network requests. Fonts, paper textures and highlighting data are installed with it.
 - **Saving cannot damage the file.** Writes are atomic, and the previous version is kept as a hidden backup beside the file. If the file changed on disk, you are told of the conflict and can look at the differences first; your unsaved changes are never overwritten.
 - **An unexpected quit is recoverable.** Unsaved edits are written to a draft, and the next launch offers to restore it.
 - **The interface has no file or network access.** All disk access goes through the Rust side, and only to files you granted through a dialog, a drop or Finder.
+- **A phone reads only the folders you share.** Phone Viewing is off by default and, when on, listens on LAN addresses only. A phone pairs only by scanning the code and after you click "Allow" on the Mac; every request then carries the key it was given, and the connection is encrypted with the Mac's own certificate, the only one the phone trusts (its fingerprint is in the code). Paths outside a shared folder, symbolic links and hidden files are refused, and a phone cannot write or delete anything. A phone removed in the settings can no longer connect.
 - **AI goes online only after you agree.** Once you turn it on and consent in the settings, the text you submit is sent to the service you configured. The key is kept in the macOS Keychain and only the Rust process makes the request. Your key pays for the usage, and an answer may be wrong.
 
 ## Build and run from source
@@ -97,6 +106,8 @@ npm ci --no-audit --no-fund
 npm run archcheck   # confirms Node, Rust and the Tauri CLI are arm64
 ./install.sh        # builds the release, installs it to /Applications and opens it, then removes build output
 ```
+
+Mino Reader for Android also needs the Android SDK, an NDK, Java 17 and `rustup target add aarch64-linux-android`. `mobile/build-android.sh` builds it into `mobile/dist-apk/` (a release APK signed with the key in `MINO_ANDROID_SIGNING_DIR` when that is set, a debug APK otherwise); install it with `adb install`.
 
 `./install.sh` first runs `./build.sh` for a clean release build, then installs `Mino.app` to `/Applications` (replacing an installed copy; a running Mino is asked to quit, and you can save in its prompt), opens it, and finally runs `./clean.sh` to remove all build output. It changes no version, and does not commit or push. To get the package without installing it, run `./build.sh`: the output is `src-tauri/target/release/bundle/macos/Mino.app` and a ZIP in `dist-package/`.
 
@@ -132,6 +143,7 @@ Export (Markdown, plain text, HTML, PDF), source mode, and the toolbar, sidebar 
 - The sidebar has no permanent delete, and cannot rename or delete a folder that is not empty.
 - Drafts are saved at intervals, so the last few seconds of typing may be lost in a sudden power cut.
 - A local build is unsigned, so macOS may ask for Keychain access again after a rebuild.
+- Phone Viewing exists for Android only, is read-only and works only on the same local network. The phone keeps no offline copy of PDFs, and offline it cannot open a file it has not read. The phone's look and the whole flow on a real phone are not yet verified by hand.
 
 The fuller account of risks and the verification state of each feature is in the [progress record](doc/06-开发进度.md) and the [acceptance steps](doc/05-验收与发布.md) (both in Chinese). What changed in each version is in the [changelog](CHANGELOG.en.md).
 
@@ -141,6 +153,7 @@ The fuller account of risks and the verification state of each feature is in the
 npm run typecheck                                       # TypeScript check
 npm run test                                            # Vitest tests
 cargo test --lib --manifest-path src-tauri/Cargo.toml   # Rust tests
+mobile/build-android.sh                                 # Mino Reader for Android (arm64 APK)
 ./start.sh                                              # development: Vite hot reload and a debug build of the app (Ctrl-C to stop)
 ./build.sh                                              # clean release build and ZIP; never changes the version
 ./install.sh                                            # build.sh, install to /Applications, open, then clean.sh
