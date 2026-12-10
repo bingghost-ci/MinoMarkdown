@@ -66,8 +66,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let state = std::fs::canonicalize(&options.state).map_err(|_| "IO_ERROR")?;
     let record_path = state.join("remote.json");
     let mut record = RemoteRecord::load(&record_path);
-    record.shares.clear();
-    let root = record.add(&options.folder)?;
+    // Only the folder named now is shared; when it was shared before it keeps its id, as in the app, so what a phone
+    // remembers about it (recent files, offline copies) still matches after a restart.
+    let folder = std::fs::canonicalize(&options.folder).map_err(|_| "NOT_FOUND")?;
+    record.shares.retain(|share| share.path == folder);
+    let root = record.add(&folder)?;
     let (identity, _) = Identity::load_or_create(&mut record, &FileStore(state.join("secrets.json")))?;
     record.save(&record_path)?;
 

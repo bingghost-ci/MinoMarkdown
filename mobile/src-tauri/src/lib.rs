@@ -3,6 +3,7 @@
 //! page what it asked for.
 
 pub mod client;
+pub mod offline;
 pub mod reader;
 pub mod store;
 
@@ -28,7 +29,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(mino_reader_device::init());
     builder
         .setup(|app| Ok(reader::manage(app.handle())?))
-        .invoke_handler(tauri::generate_handler![reader::reader_computers, reader::reader_pair, reader::reader_forget, reader::reader_set_address, reader::reader_request, reader::reader_range, reader::reader_image, reader::reader_asset])
+        .invoke_handler(tauri::generate_handler![reader::reader_computers, reader::reader_pair, reader::reader_forget, reader::reader_set_address, reader::reader_request, reader::reader_range, reader::reader_image, reader::reader_asset, reader::reader_offline])
         .run(tauri::generate_context!())
         .expect("Mino Reader could not start");
 }

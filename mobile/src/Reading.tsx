@@ -6,11 +6,15 @@ import type { ReadingSettings } from '../../src/app/readingSettings'
 import type { ReaderApi } from './api'
 import { messageFor, t } from './messages'
 import { renderDocumentPage, type PageTarget } from './page'
+import { readingPosition, savePosition } from './memory'
 
 /** A heading of the page or an entry of a PDF's outline, for the contents list. */
 export type Heading = { level: number; text: string; go: () => void }
 
-type Props = { api: ReaderApi; target: PageTarget; settings: ReadingSettings; style: ReadingStyle; onHeadings: (headings: Heading[]) => void }
+/** `positionKey` names the file for the place the reader left it (T146). */
+type Props = { api: ReaderApi; target: PageTarget; positionKey: string; settings: ReadingSettings; style: ReadingStyle; onHeadings: (headings: Heading[]) => void }
+/** How long the page must be still before where the reader is gets written down. */
+const POSITION_SAVE_MS = 600
 
 /** The reading view of a file (T145), loaded with its renderers when the first file is opened. */
 export default function Reading(props: Props) {
@@ -22,12 +26,21 @@ export default function Reading(props: Props) {
  * (nothing may load), the frame runs no script of its own, and this page only reads its headings and follows its
  * links within it.
  */
-function PageReading({ api, target, settings, style, onHeadings }: Props) {
+function PageReading({ api, target, positionKey, settings, style, onHeadings }: Props) {
   const [html, setHtml] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const frame = useRef<HTMLIFrameElement>(null)
-  // Where the reader was, as a fraction of the page, when it is drawn again in another style or size.
+  // Where the reader is, as a fraction of the page: kept when the page is drawn again in another style or size, and
+  // remembered for the next time the file is opened.
   const position = useRef(0)
+  const positionOf = useRef<string | null>(null)
+  if (positionOf.current !== positionKey) {
+    positionOf.current = positionKey
+    const stored = readingPosition(positionKey)
+    position.current = typeof stored === 'number' ? stored : 0
+  }
+  const saveTimer = useRef(0)
+  useEffect(() => () => window.clearTimeout(saveTimer.current), [])
 
   useEffect(() => {
     let current = true
@@ -50,6 +63,12 @@ function PageReading({ api, target, settings, style, onHeadings }: Props) {
     document.head.append(fill)
     const scroller = document.scrollingElement
     if (scroller) scroller.scrollTop = position.current * scroller.scrollHeight
+    document.defaultView?.addEventListener('scroll', () => {
+      if (!scroller || scroller.scrollHeight <= 0) return
+      position.current = Math.min(1, scroller.scrollTop / scroller.scrollHeight)
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(() => savePosition(positionKey, Math.round(position.current * 10000) / 10000), POSITION_SAVE_MS)
+    }, { passive: true })
     onHeadings(Array.from(document.querySelectorAll<HTMLElement>('.mino-doc :is(h1, h2, h3, h4)')).flatMap((element) => {
       const text = element.textContent?.trim() ?? ''
       return text ? [{ level: Number(element.tagName[1]), text, go: () => element.scrollIntoView() }] : []
@@ -75,7 +94,7 @@ function PageReading({ api, target, settings, style, onHeadings }: Props) {
 }
 
 /** A PDF in the desktop's PDF view; its bytes come from the Mac a range at a time, its outline is the contents. */
-function PdfReading({ api, target, style, onHeadings }: Props) {
+function PdfReading({ api, target, positionKey, style, onHeadings }: Props) {
   const handle = useRef<PdfHandle | null>(null)
   const bridge = useMemo<PdfBridge>(() => ({
     source: {
@@ -83,13 +102,13 @@ function PdfReading({ api, target, style, onHeadings }: Props) {
       read: (offset, length) => api.range(target.id, target.root, target.path, target.document.revision, offset, length),
       readAsset: (path) => api.asset(null, path),
     },
-    loadPosition: async () => null,
-    savePosition: () => undefined,
+    loadPosition: async () => { const stored = readingPosition(positionKey); return typeof stored === 'object' ? stored : null },
+    savePosition: (position) => savePosition(positionKey, position),
     register: (next) => { handle.current = next },
     onOutline: (items) => onHeadings(items.map((item) => ({ level: item.level, text: item.text, go: () => handle.current?.goToPage(item.target) }))),
     onPages: () => undefined,
     openLink: () => undefined,
     onStatus: () => undefined,
-  }), [api, target])
+  }), [api, target, positionKey])
   return <div className="pdf-host" style={styleVariables(style) as CSSProperties}><PdfView bridge={bridge} name={target.name} dark={style.dark} t={t} /></div>
 }

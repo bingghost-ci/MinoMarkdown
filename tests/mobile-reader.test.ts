@@ -3,25 +3,29 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ReaderApp } from '../mobile/src/App'
-import type { ComputerView, ListPage, ReaderApi } from '../mobile/src/api'
+import type { ComputerView, ListPage, ReaderApi, RemoteDocument } from '../mobile/src/api'
 import { messageFor } from '../mobile/src/messages'
 import { imageRequest, sniffImage } from '../mobile/src/page'
 import { readingSettingsFor, validLook } from '../mobile/src/look'
 import { dayNightOf, themeFor } from '../mobile/src/Appearance'
+import { forgetComputer, isAway, MAX_RECENT, readingPosition, recentFiles, rememberRecent, savePosition } from '../mobile/src/memory'
 import { renderExport } from '../src/features/export/renderHtml'
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// This jsdom page has no storage of its own; the phone keeps its look, recent files and positions in the webview's.
+const stored = new Map<string, string>()
 // The screens follow the phone's language; these tests read the Chinese text.
 beforeAll(() => {
   Object.defineProperty(window.navigator, 'language', { value: 'zh-CN', configurable: true })
-  // This jsdom page has no storage of its own; the phone keeps its look in the webview's.
-  const stored = new Map<string, string>()
   Object.defineProperty(window, 'localStorage', { configurable: true, value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value) } } })
 })
 
-/** Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. */
+/**
+ * Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. `state.away` makes
+ * the Mac unreachable, with the copies of what was read before; `change()` answers the pending `watch`.
+ */
 function fakeApi(options: { scan?: string | null; failInfo?: string } = {}) {
   const computers: ComputerView[] = []
   const calls: string[] = []
@@ -30,6 +34,10 @@ function fakeApi(options: { scan?: string | null; failInfo?: string } = {}) {
     '笔记': [{ entries: [{ name: 'c.md', directory: false }], nextOffset: null }],
   }
   let failInfo = options.failInfo ?? null
+  const state = { away: false, version: 1 }
+  const copies = new Map<string, RemoteDocument>()
+  let watching: ((changed: unknown[]) => void)[] = []
+  const change = () => { state.version += 1; const pending = watching; watching = []; pending.forEach((answer) => answer([{}])) }
   const api: ReaderApi = {
     async computers() { return computers.map((computer) => ({ ...computer })) },
     async pair(text) {
@@ -43,12 +51,19 @@ function fakeApi(options: { scan?: string | null; failInfo?: string } = {}) {
     async setAddress(id, address) { calls.push(`address ${id} ${address}`); failInfo = null; return computers[0] },
     async request<T>(id: string, operation: string, body: Record<string, unknown>): Promise<T> {
       calls.push(`${operation} ${JSON.stringify(body)}`)
+      if (state.away) throw 'UNREACHABLE'
+      if (operation === 'watch') return new Promise((answer) => { watching.push((changed) => answer({ changed } as T)) })
+      if (operation === 'search') return { hits: [{ path: 'b.md', name: 'b.md', line: 3, snippet: '找到的一行', occurrence: 0 }, { path: '笔记/c.md', name: 'c.md', line: 1, snippet: '另一行', occurrence: 0 }], truncated: false, skipped: 0 } as T
       if (operation === 'info') {
         if (failInfo) throw failInfo
         return { name: '书房的 Mac', protocol: 1, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes' }] } as T
       }
       if (operation === 'list') return tree[body.path as string][(body.offset as number) === 0 ? 0 : 1] as T
-      if (operation === 'file') return { kind: 'markdown', size: 5, revision: 'r', text: `# ${body.path}\n\n## 第二节\n\n![图](pic%20one.png)\n\n![缺](gone.png)` } as T
+      if (operation === 'file') {
+        const document: RemoteDocument = { kind: 'markdown', size: 5, revision: `r${state.version}`, text: `# ${body.path} v${state.version}\n\n## 第二节\n\n![图](pic%20one.png)\n\n![缺](gone.png)` }
+        copies.set(`${id}|${body.root}|${body.path}`, document)
+        return document as T
+      }
       throw 'INVALID_REQUEST'
     },
     async image(id, root, document, reference) {
@@ -60,13 +75,14 @@ function fakeApi(options: { scan?: string | null; failInfo?: string } = {}) {
     // No font comes from the Mac in these tests: the page then uses the system's fonts.
     async asset() { throw 'NOT_FOUND' },
     async scan() { return options.scan === undefined ? 'mino-reader:{}' : options.scan },
+    async offline(id, root, path) { const document = copies.get(`${id}|${root}|${path}`); return document ? { saved: 1_765_400_000, document } : null },
   }
-  return { api, calls, computers }
+  return { api, calls, computers, state, change }
 }
 
 let root: Root | null = null
 let host: HTMLElement | null = null
-afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; window.history.replaceState(null, '') })
+afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; window.history.replaceState(null, ''); stored.clear() })
 
 async function show(api: ReaderApi) {
   host = document.createElement('div')
@@ -109,6 +125,34 @@ describe('Mino Reader reading page', () => {
     expect(page.html).toContain('正文')
     expect(page.html).not.toContain('gone.png')
   })
+
+  it('remembers recent files and reading positions within limits, and forgets a computer whole', () => {
+    expect(isAway('UNREACHABLE')).toBe(true)
+    expect(isAway('CERTIFICATE_MISMATCH')).toBe(true)
+    expect(isAway('NOT_FOUND')).toBe(false)
+    const root = { id: 'root-1', name: 'Notes' }
+    for (let index = 0; index < MAX_RECENT + 5; index += 1) rememberRecent({ id: index % 2 ? 'mac-1' : 'mac-2', computer: 'Mac', root, path: `${index}.md`, at: index })
+    rememberRecent({ id: 'mac-1', computer: 'Mac', root, path: '23.md', at: 99 })
+    const recent = recentFiles()
+    expect(recent).toHaveLength(MAX_RECENT)
+    expect(recent.map((file) => file.path).slice(0, 3)).toEqual(['23.md', '24.md', '22.md'])
+
+    savePosition('mac-1|root-1|a.md', 0.42)
+    savePosition('mac-1|root-1|b.pdf', { page: 3, offset: 0.5 })
+    savePosition('mac-2|root-1|a.md', 0.1)
+    savePosition('mac-1|root-1|bad.md', 7)
+    expect(readingPosition('mac-1|root-1|a.md')).toBe(0.42)
+    expect(readingPosition('mac-1|root-1|b.pdf')).toEqual({ page: 3, offset: 0.5 })
+    expect(readingPosition('mac-1|root-1|bad.md')).toBeNull()
+    stored.set('mino-reader-positions', '{broken')
+    expect(readingPosition('mac-1|root-1|a.md')).toBeNull()
+    savePosition('mac-1|root-1|a.md', 0.42)
+    savePosition('mac-2|root-1|a.md', 0.1)
+
+    expect(forgetComputer('mac-1').every((file) => file.id === 'mac-2')).toBe(true)
+    expect(readingPosition('mac-1|root-1|a.md')).toBeNull()
+    expect(readingPosition('mac-2|root-1|a.md')).toBe(0.1)
+  })
 })
 
 describe('Mino Reader', () => {
@@ -127,7 +171,7 @@ describe('Mino Reader', () => {
     await click(button(page, 'c.md'))
     // The page is the desktop's exported page: the image the Mac gave is inside it, the missing one is left out.
     const frame = () => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('笔记/c.md</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
     expect(calls).toContain('image mac-1 root-1 笔记/c.md pic one.png')
     expect(frame()!.getAttribute('srcdoc')).toContain('src="data:image/png;base64,')
     expect(frame()!.getAttribute('srcdoc')).not.toContain('gone.png')
@@ -148,6 +192,57 @@ describe('Mino Reader', () => {
     expect(page.querySelector('.bar h1')?.textContent).toBe('书房的 Mac')
     await goBack()
     expect(page.textContent).toContain('我的电脑')
+  })
+
+  it('reads an offline copy from the recent list, says when the file changed, and searches a folder', async () => {
+    const { api, calls, state, change } = fakeApi()
+    const page = await show(api)
+    const frame = () => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
+    await click(button(page, '扫码连接电脑'))
+    await click(button(page, 'Notes'))
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await goBack()
+    await goBack()
+    await goBack()
+    expect(page.textContent).toContain('最近阅读')
+    expect(page.querySelector('.list small')?.textContent).toBe('书房的 Mac › Notes')
+
+    // The Mac is away: the copy read before is shown, marked as such, and nothing is watched.
+    state.away = true
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    expect(page.querySelector('.notice')?.textContent).toContain('离线副本，可能不是最新')
+
+    // Back again: the file is read from the Mac and watched; a change there offers a refresh.
+    state.away = false
+    await click(button(page, '重新连接'))
+    await vi.waitFor(() => expect(calls).toContain('watch {"files":[{"root":"root-1","path":"a.md","revision":"r1"}]}'))
+    expect(page.querySelector('.notice')).toBeNull()
+    await act(async () => { change() })
+    await click(button(page, '文件已更新，点此刷新'))
+    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v2</h1>'), { timeout: 15000 })
+    expect(page.querySelector('.notice')).toBeNull()
+
+    // The search runs on the Mac; in a subfolder only what is inside it is listed.
+    await goBack()
+    await click(button(page, '上次连接'))
+    await click(button(page, 'Notes'))
+    await click(button(page, '笔记'))
+    await click(page.querySelector<HTMLElement>('.bar .tool')!)
+    const input = page.querySelector<HTMLInputElement>('.search input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '一行')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(page.querySelector<HTMLElement>('.search button')!)
+    expect(calls).toContain('search {"root":"root-1","query":"一行"}')
+    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['c.md'])
+    await click(button(page, 'c.md'))
+    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('笔记/c.md v2</h1>'), { timeout: 15000 })
+    // Back on the folder, the results are still there.
+    await goBack()
+    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['c.md'])
   })
 
   it('says what to do when the code is not Mino’s, and lets an address be typed when the Mac cannot be reached', async () => {

@@ -3,6 +3,7 @@
 //! operation from a fixed, read-only list.
 
 use crate::client::{self, Endpoint, UNREACHABLE};
+use crate::offline::{self, Kind, Offline};
 use crate::store::{self, Computer, Record};
 use mino_remote_protocol::{PairReply, PairRequest, Pairing, PROTOCOL_VERSION};
 use serde::Serialize;
@@ -89,7 +90,15 @@ fn random_id() -> String {
 fn now_seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0) }
 
 /// The paired Macs and, for each, the place it answered at in this run of the app with its unsealed key.
-pub struct Reader { path: PathBuf, record: Mutex<Record>, live: Mutex<HashMap<String, (Endpoint, String)>> }
+pub struct Reader { path: PathBuf, record: Mutex<Record>, live: Mutex<HashMap<String, (Endpoint, String)>>, offline: Offline }
+
+/// The answers that mean the Mac is not there now (asleep, Mino closed, another network), so a copy may stand in.
+fn away(code: &str) -> bool { code == UNREACHABLE || code == client::CERTIFICATE_MISMATCH }
+
+/// An offline copy of a document (T146): what `file` answered, and when, in seconds since 1970.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineCopy { pub saved: u64, pub document: serde_json::Value }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -104,7 +113,7 @@ impl Reader {
     pub fn open(directory: PathBuf) -> Self {
         let path = store::record_path(&directory);
         let record = Record::load(&path, random_id);
-        Self { path, record: Mutex::new(record), live: Mutex::new(HashMap::new()) }
+        Self { path, record: Mutex::new(record), live: Mutex::new(HashMap::new()), offline: Offline::new(directory.join("offline"), offline::LIMIT_BYTES) }
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut Record) -> Result<T, String>) -> Result<T, String> {
@@ -153,6 +162,7 @@ impl Reader {
 
     pub fn forget(&self, id: &str) -> Result<(), String> {
         if let Ok(mut live) = self.live.lock() { live.remove(id); }
+        self.offline.forget(id);
         self.update(|record| { record.forget(id); Ok(()) })
     }
 
@@ -206,7 +216,27 @@ impl Reader {
     pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
         if !OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
         let answer = self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await?;
-        serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR".into())
+        let value: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
+        // A document with text is kept for reading offline; a PDF is read a piece at a time and is not.
+        if let (true, Some(root), Some(path)) = (operation == "file" && value["text"].is_string(), body["root"].as_str(), body["path"].as_str()) {
+            if let Ok(copy) = serde_json::to_vec(&OfflineCopy { saved: now_seconds(), document: value.clone() }) { self.offline.keep(id, Kind::Document, &[root, path], &copy); }
+        }
+        Ok(value)
+    }
+
+    /// The copy of a document kept when it was last read, for when its Mac is away.
+    pub fn offline_document(&self, id: &str, root: &str, path: &str) -> Option<OfflineCopy> {
+        serde_json::from_slice(&self.offline.read(id, Kind::Document, &[root, path])?).ok()
+    }
+
+    /// An image a document shows, kept for reading offline; from that copy when the Mac is away.
+    pub async fn image(&self, finder: Finder, id: &str, root: &str, path: &str, sealer: &dyn Sealer) -> Result<Vec<u8>, String> {
+        let body = serde_json::to_value(mino_remote_protocol::FileRequest { root: root.to_owned(), path: path.to_owned() }).map_err(|_| "INVALID_REQUEST")?;
+        match self.bytes(finder, id, "image", &body, sealer).await {
+            Ok(bytes) => { self.offline.keep(id, Kind::Image, &[root, path], &bytes); Ok(bytes) }
+            Err(code) if away(&code) => self.offline.read(id, Kind::Image, &[root, path]).ok_or(code),
+            Err(code) => Err(code),
+        }
     }
 
     /// One read-only request whose answer is the bytes of a file.
@@ -302,10 +332,13 @@ pub async fn reader_range<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_
 #[tauri::command]
 pub async fn reader_image<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, root: String, document: String, reference: String) -> Result<tauri::ipc::Response, String> {
     let path = mino_remote_protocol::resolve_reference(&document, &reference).ok_or("OUT_OF_SCOPE")?;
-    let body = serde_json::to_value(mino_remote_protocol::FileRequest { root, path }).map_err(|_| "INVALID_REQUEST")?;
     let sealer = sealer(&app);
-    reader.bytes(finder(&app), &id, "image", &body, sealer.as_ref()).await.map(tauri::ipc::Response::new)
+    reader.image(finder(&app), &id, &root, &path, sealer.as_ref()).await.map(tauri::ipc::Response::new)
 }
+
+/// The offline copy of a document (T146), asked for after the Mac did not answer.
+#[tauri::command]
+pub fn reader_offline(reader: tauri::State<'_, Reader>, id: String, root: String, path: String) -> Option<OfflineCopy> { reader.offline_document(&id, &root, &path) }
 
 /// A font, a paper layer or a PDF data file: from the app itself when it carries it, else from the cache or the Mac `id`.
 #[tauri::command]
@@ -345,6 +378,7 @@ mod tests {
             "info" => (200, r#"{"name":"书房的 Mac","roots":[]}"#.into()),
             "list" => (200, format!(r#"{{"echo":{}}}"#, request.body)),
             "image" => (200, "PNGBYTES".into()),
+            "file" => (200, r#"{"kind":"markdown","size":2,"revision":"r1","text":"标题"}"#.into()),
             "asset" if request.body.contains("/assets/a-1.woff2") && !removed.load(Ordering::SeqCst) => (200, "wOF2".into()),
             "asset" if request.body.contains("/assets/page.woff2") => (200, "<!doctype html>".into()),
             _ => (400, "INVALID_REQUEST".into()),
@@ -442,6 +476,30 @@ mod tests {
         removed.store(true, Ordering::SeqCst);
         assert_eq!(reader.asset(nothing_found(), MAC, "/assets/a-1.woff2", &cache, &Unsealed).await.unwrap(), b"wOF2");
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1, "no partial file is left behind");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn documents_and_images_read_once_stay_readable_while_the_mac_is_away() {
+        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+        let (reader, directory) = reader("offline");
+        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        assert!(reader.offline_document(MAC, "r", "笔记/a.md").is_none());
+        let document = reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), &Unsealed).await.unwrap();
+        assert_eq!(reader.image(nothing_found(), MAC, "r", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
+
+        // The Mac is gone: a new start of the app finds it nowhere, and reads the copies.
+        reader.update(|record| { let mac = record.get_mut(MAC)?; mac.addresses = vec!["192.0.2.1".into()]; mac.last_address = None; Ok(()) }).unwrap();
+        let away = Reader::open(directory.clone());
+        assert_eq!(away.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), &Unsealed).await.unwrap_err(), UNREACHABLE);
+        let copy = away.offline_document(MAC, "r", "笔记/a.md").unwrap();
+        assert_eq!(copy.document, document);
+        assert!(copy.saved > 0);
+        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
+        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/b.png", &Unsealed).await.unwrap_err(), UNREACHABLE, "an image never read has no copy");
+
+        away.forget(MAC).unwrap();
+        assert!(away.offline_document(MAC, "r", "笔记/a.md").is_none());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

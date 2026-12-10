@@ -10,6 +10,10 @@ export type Entry = { name: string; directory: boolean }
 export type ListPage = { entries: Entry[]; nextOffset: number | null }
 export type Info = { name: string; protocol: number; computerId: string; reading: Record<string, unknown>; roots: Root[] }
 export type RemoteDocument = { kind: 'markdown' | 'text' | 'code' | 'pdf'; size: number; revision: string; text?: string; encoding?: string }
+export type SearchHit = { path: string; name: string; line: number; snippet: string; occurrence: number }
+export type SearchResults = { hits: SearchHit[]; truncated: boolean; skipped: number }
+/** A document as it was last read (T146), with when, in seconds since 1970. */
+export type OfflineCopy = { saved: number; document: RemoteDocument }
 
 export type ReaderApi = {
   computers(): Promise<ComputerView[]>
@@ -25,6 +29,8 @@ export type ReaderApi = {
   range(id: string, root: string, path: string, revision: string, offset: number, length: number): Promise<Uint8Array>
   /** A font, paper layer or PDF data file: the app's own, or fetched once from the Mac `id` and cached. */
   asset(id: string | null, path: string): Promise<Uint8Array>
+  /** The copy of a document kept when it was last read, for when its computer is away (T146). */
+  offline(id: string, root: string, path: string): Promise<OfflineCopy | null>
 }
 
 type Permission = 'granted' | 'denied' | 'prompt' | 'prompt-with-rationale'
@@ -37,6 +43,7 @@ export const tauriReaderApi: ReaderApi = {
   request: (id, operation, body) => invoke('reader_request', { id, operation, body }),
   image: async (id, root, document, reference) => new Uint8Array(await invoke<ArrayBuffer>('reader_image', { id, root, document, reference })),
   range: async (id, root, path, revision, offset, length) => new Uint8Array(await invoke<ArrayBuffer>('reader_range', { id, root, path, revision, offset, length })),
+  offline: (id, root, path) => invoke('reader_offline', { id, root, path }),
   asset: async (id, path) => new Uint8Array(await invoke<ArrayBuffer>('reader_asset', { id, path })),
   async scan() {
     // The official scanner plugin, called by its commands so the app needs no JavaScript package for it.

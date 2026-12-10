@@ -76,6 +76,17 @@ const words: Record<string, string> = {
   '这些改动只在这台手机上。': 'These changes stay on this phone.',
   '现在用的是电脑上的阅读设置。': 'Using the computer’s reading settings.',
   '恢复电脑上的设置': 'Use the Computer’s Settings',
+  '最近阅读': 'Recently Read',
+  '搜索': 'Search',
+  '在这里搜索：': 'Search in ',
+  '搜索中…': 'Searching…',
+  '没有找到。': 'Nothing found.',
+  '第 {n} 行': 'line {n}',
+  '结果太多，只列出了前面的一部分。': 'Too many results; only the first ones are listed.',
+  '离线副本，可能不是最新': 'Offline copy, may not be the latest',
+  '保存于 ': 'Saved ',
+  '重新连接': 'Reconnect',
+  '文件已更新，点此刷新': 'The file has changed. Tap to refresh.',
 }
 
 /** The screens' text, then the desktop's own words for what the two apps share (style and layout names). */
