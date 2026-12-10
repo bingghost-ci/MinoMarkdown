@@ -5,7 +5,7 @@ import { samples, uiPreview } from '../useDocumentWorkspace'
 import { translateStatus } from '../i18n'
 import { extensionOf } from '../../features/document/kinds'
 
-const statusBarKeys = ['document', 'pdfPages', 'previewPartial', 'settings', 'status', 't', 'wordCounts'] as const satisfies readonly (keyof DocumentWorkspace)[]
+const statusBarKeys = ['document', 'openSettings', 'pdfPages', 'previewPartial', 'remoteState', 'settings', 'status', 't', 'wordCounts'] as const satisfies readonly (keyof DocumentWorkspace)[]
 
 /** Renders again only when something it reads changes, not on every render of the app (T95). */
 export function StatusBar({ workspace }: { workspace: DocumentWorkspace }) {
@@ -19,7 +19,7 @@ const StatusBarView = memo(function StatusBarView(w: Pick<DocumentWorkspace, (ty
   const encoding = document.kind !== 'pdf' && document.encoding && (document.kind !== 'markdown' || document.encoding !== 'UTF-8') ? ` · ${document.encoding}` : ''
   const message = translateStatus(status, settings.language)
   return <>
-      <footer className="app-status"><span className="status-message" role="status" title={message}>{message}</span><span className="status-mode">{document.kind === 'pdf' ? (pdfPages === null ? '' : `${pdfPages} ${t('页')}`) : `${wordCounts.selected !== null ? `${t('已选')} ${wordCounts.selected} / ` : ''}${wordCounts.total} ${t('字')}`}</span><span className="status-mode">{w.previewPartial ? t('正在加载余下内容…') : kindLabel !== null ? `${kindLabel}${encoding}` : `${document.deferredVisual ? t('快速阅读') : document.mode === 'source-protected' ? t('源码保护') : 'Markdown'}${encoding}`}</span></footer>
+      <footer className="app-status"><span className="status-message" role="status" title={message}>{message}</span>{w.remoteState !== 'off' && <button type="button" className="status-remote" data-active={w.remoteState === 'active'} onClick={() => w.openSettings('remote')}>{t(w.remoteState === 'active' ? '手机正在查看' : '手机查看已开')}</button>}<span className="status-mode">{document.kind === 'pdf' ? (pdfPages === null ? '' : `${pdfPages} ${t('页')}`) : `${wordCounts.selected !== null ? `${t('已选')} ${wordCounts.selected} / ` : ''}${wordCounts.total} ${t('字')}`}</span><span className="status-mode">{w.previewPartial ? t('正在加载余下内容…') : kindLabel !== null ? `${kindLabel}${encoding}` : `${document.deferredVisual ? t('快速阅读') : document.mode === 'source-protected' ? t('源码保护') : 'Markdown'}${encoding}`}</span></footer>
   </>
 })
 

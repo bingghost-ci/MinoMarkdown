@@ -38,8 +38,10 @@ pub struct Hooks {
     pub reading: Box<dyn Fn() -> serde_json::Value + Send + Sync>,
     /// One of the app's own fonts, textures or PDF data files, by the path `app_assets::allowed_path` accepts.
     pub assets: AssetReader,
-    /// Told the name of a phone that has just made a request, and when a pairing record changed.
+    /// Told the name of a phone that has just made a request.
     pub seen: Box<dyn Fn(&str) + Send + Sync>,
+    /// Told that a phone was paired, so the settings page lists it.
+    pub paired: Box<dyn Fn() + Send + Sync>,
 }
 
 /// Phone viewing's state: the record, the pairing code shown now, and the rate counters.
@@ -124,6 +126,7 @@ impl Remote {
         let answer = tokio::time::timeout(pairing::CODE_LIFETIME, tokio::task::spawn_blocking(move || (asking.hooks.approve)(&name))).await;
         if !matches!(answer, Ok(Ok(true))) { return Err(codes::PAIRING_DENIED.into()); }
         let key = self.update(|record| record.add_device(&request.device_id, &request.device_name, now_seconds()))?;
+        (self.hooks.paired)();
         (self.hooks.seen)(&request.device_name);
         Ok(PairReply { key, computer_id: self.record().computer_id, computer_name: self.computer_name.clone() })
     }
@@ -284,8 +287,6 @@ impl Server {
         let tasks = listeners.into_iter().map(|(_, listener)| tokio::spawn(accept(listener, acceptor.clone(), remote.clone(), stopped.clone(), limit.clone()))).collect();
         Ok(Self { stop, tasks, port, addresses })
     }
-
-    pub fn stop(self) {}
 }
 
 impl Drop for Server {
@@ -349,6 +350,7 @@ mod tests {
             reading: Box::new(|| serde_json::json!({ "dayTheme": "white" })),
             assets: Box::new(|path| (path == "/assets/x.woff2").then(|| b"wOF2".to_vec())),
             seen: Box::new(|_| {}),
+            paired: Box::new(|| {}),
         };
         let remote = Arc::new(Remote::new(dir.join("remote.json"), record, "Test Mac".into(), hooks));
         let server = Server::start(remote.clone(), identity.server_config().unwrap(), &[IpAddr::V4(Ipv4Addr::LOCALHOST)], 0).await.unwrap();
@@ -529,7 +531,7 @@ mod tests {
         let waiting = tokio::spawn(async move { send(port, &pin, "watch", Some(&key), &body, PROTOCOL_VERSION).await });
         tokio::time::sleep(Duration::from_millis(500)).await;
         let started = Instant::now();
-        fixture.server.take().unwrap().stop();
+        drop(fixture.server.take());
         let _ = waiting.await.unwrap();
         assert!(started.elapsed() < Duration::from_secs(3));
         assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());

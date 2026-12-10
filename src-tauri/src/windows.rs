@@ -43,7 +43,8 @@ pub fn show_if_webview_stalls(app: AppHandle, label: String) {
 
 /// The one settings window (T113). It is a native window so it can sit beside the document or on another display.
 pub const SETTINGS_WINDOW: &str = "settings";
-const SETTINGS_TABS: &[&str] = &["appearance", "code", "diagrams", "typography", "reading", "workspace", "ai"];
+/// The settings pages; `useSettingsWindow.ts` repeats them and `tests/settings-tabs.test.ts` compares the two.
+const SETTINGS_TABS: &[&str] = &["appearance", "code", "diagrams", "typography", "reading", "workspace", "ai", "remote"];
 /// The page the settings window should show, read by its webview when it is ready.
 pub struct SettingsTab(pub Mutex<String>);
 impl Default for SettingsTab { fn default() -> Self { Self(Mutex::new(SETTINGS_TABS[0].into())) } }

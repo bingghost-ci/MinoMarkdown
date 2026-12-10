@@ -27,6 +27,7 @@ mino-remote-protocol = { path = "../crates/remote-protocol", features = ["tls"] 
 ureq = { version = "=3.5.1", default-features = false, features = ["native-tls-no-default"] }
 encoding_rs = "=0.8.42"
 chardetng = "=1.0.0"
+qrcode = { version = "=0.15.0", default-features = false, features = ["std", "svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"

@@ -7,6 +7,8 @@ import { translateStatus, type Language } from '../i18n'
 import { readingStyles, type ReadingStyle } from '../../features/reading/styles'
 // The diagrams page brings the looks with it, so it loads when the page is opened, not with the window.
 const DiagramSettings = lazy(() => import('./DiagramSettings').then((module) => ({ default: module.DiagramSettings })))
+// Phone viewing's page (T142) brings its commands and its text with it.
+const RemoteSettings = lazy(() => import('./RemoteSettings').then((module) => ({ default: module.RemoteSettings })))
 import { chatModels, modelChoices, providerHasKey, providersOf, validModel, validProviderId, type AiApi, type AiProvider } from '../../features/ai/client'
 import { aiPresets, apiLabels, baseUrlHints, freeProviderId } from '../../features/ai/presets'
 import { codeColorIds, codeColorLabels, codePalette, noCustomCodeColors, syntaxRoleLabels, withCustomColor, type CodeColors, type CustomCodeColors } from '../../features/reading/codeColors'
@@ -304,7 +306,7 @@ export function SettingsDialog({ workspace: w, windowed = false, documentKind }:
     </ModalBackdrop>
   return frame(<>
       <nav className="settings-tabs" aria-label={t('设置分类')}>
-        {([['appearance', '外观'], ['code', '代码配色'], ['diagrams', '图表'], ['typography', '排版'], ['reading', '阅读与导出'], ['workspace', '工作区'], ['ai', 'AI']] as const).map(([key, label]) => <button key={key} type="button" aria-current={settingsTab === key ? 'page' : undefined} onClick={() => setSettingsTab(key)}>{t(label)}</button>)}
+        {([['appearance', '外观'], ['code', '代码配色'], ['diagrams', '图表'], ['typography', '排版'], ['reading', '阅读与导出'], ['workspace', '工作区'], ['ai', 'AI'], ['remote', '手机查看']] as const).map(([key, label]) => <button key={key} type="button" aria-current={settingsTab === key ? 'page' : undefined} onClick={() => setSettingsTab(key)}>{t(label)}</button>)}
       </nav>
       <div className="settings-content">
         {settingsTab === 'appearance' && <>
@@ -366,6 +368,7 @@ export function SettingsDialog({ workspace: w, windowed = false, documentKind }:
           <Row title={t('页边距')}><Segmented t={t} value={settings.pageMargin} onChange={(value) => update({ pageMargin: value })} options={[['narrow', '窄'], ['standard', '标准'], ['wide', '宽']]} /></Row>
         </>}
         {settingsTab === 'ai' && <AiSettings workspace={w} />}
+        {settingsTab === 'remote' && <Suspense fallback={null}><RemoteSettings language={settings.language} /></Suspense>}
         {settingsTab === 'workspace' && <>
           <DefaultAppRow workspace={w} />
           <Row title={t('自动保存')} note={t('定时把已有文件的修改写回磁盘，新建文档仍需手动保存')}><div className="settings-segmented"><button type="button" aria-pressed={!settings.autoSave} onClick={() => update({ autoSave: false })}>{t('不自动保存')}</button>{[15, 30, 60, 120, 300].map((seconds) => <button key={seconds} type="button" aria-pressed={settings.autoSave && settings.autoSaveSeconds === seconds} onClick={() => update({ autoSave: true, autoSaveSeconds: seconds })}>{seconds < 60 ? `${seconds} ${t('秒')}` : `${seconds / 60} ${t('分钟')}`}</button>)}</div></Row>

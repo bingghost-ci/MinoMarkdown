@@ -14,7 +14,8 @@ import { defaultSettings, type Settings, type SettingsHost, type SettingsTab } f
 export const SETTINGS_WINDOW = 'settings'
 /** A change is written this soon, so the document windows follow a slider almost as it moves. */
 const SAVE_DELAY_MS = 80
-const tabs: readonly SettingsTab[] = ['appearance', 'code', 'diagrams', 'typography', 'reading', 'workspace', 'ai']
+// `windows.rs` repeats these (SETTINGS_TABS); tests/settings-tabs.test.ts compares the two.
+const tabs: readonly SettingsTab[] = ['appearance', 'code', 'diagrams', 'typography', 'reading', 'workspace', 'ai', 'remote']
 
 /**
  * The state behind the settings window (T113). It is a native window of its own, so it can be put beside the

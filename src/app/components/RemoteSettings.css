@@ -1,0 +1,14 @@
+/* The Phone Viewing page (T142); loaded with it. */
+.remote-address { font-variant-numeric: tabular-nums; user-select: text; }
+.remote-error { color: var(--danger, #b3261e); }
+.remote-list { list-style: none; margin: 0; padding: 0; }
+.remote-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.remote-list li > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.remote-list small { overflow: hidden; color: var(--ui-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.remote-list button, .remote-pairing button { height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0 12px; background: var(--raised); color: var(--ui-text); font-size: 12px; }
+.remote-add { flex-wrap: wrap; }
+.remote-add > span { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.remote-pairing { display: flex; align-items: center; gap: 20px; padding: 8px 0 16px; }
+/* The code stays dark on white whatever the style, as cameras read it best. */
+.remote-pairing img { flex: none; border-radius: 8px; background: #fff; }
+.remote-pairing code { font-size: 16px; letter-spacing: 0.12em; user-select: text; }

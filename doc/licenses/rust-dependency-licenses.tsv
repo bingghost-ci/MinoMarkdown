@@ -197,6 +197,7 @@ precomputed-hash	0.1.1	MIT	crates.io
 proc-macro2	1.0.107	MIT OR Apache-2.0	crates.io
 pulldown-cmark	0.13.6	MIT	crates.io
 pxfm	0.1.30	BSD-3-Clause OR Apache-2.0	crates.io
+qrcode	0.15.0	MIT OR Apache-2.0	crates.io
 quick-error	2.0.1	MIT/Apache-2.0	crates.io
 quick-xml	0.42.0	MIT	crates.io
 quote	1.0.47	MIT OR Apache-2.0	crates.io

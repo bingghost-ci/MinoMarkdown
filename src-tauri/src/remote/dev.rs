@@ -85,6 +85,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         reading: Box::new(crate::settings::default_reading),
         assets: Box::new(dist_asset),
         seen: Box::new(|_| {}),
+        paired: Box::new(|| {}),
     };
     let remote = Arc::new(Remote::new(record_path, record, network::computer_name(), hooks));
     let mut addresses = network::local_addresses();

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Mino is a local Markdown editor and reader for macOS on Apple Silicon — it also reads and edits plain text and source files and reads PDFs — that is offline by default (the optional AI assistant is the only feature that uses the network, and only after the user turns it on), built with Tauri 2 (Rust), React 19, TypeScript, and Milkdown/Crepe. The toolchain must be arm64: Node ≥22 (`.nvmrc` pins 22.23.2), Rust, and the Xcode Command Line Tools.
+Mino is a local Markdown editor and reader for macOS on Apple Silicon — it also reads and edits plain text and source files and reads PDFs — that is offline by default (the optional AI assistant and phone viewing are the only features that use the network, and only after the user turns them on), built with Tauri 2 (Rust), React 19, TypeScript, and Milkdown/Crepe. The toolchain must be arm64: Node ≥22 (`.nvmrc` pins 22.23.2), Rust, and the Xcode Command Line Tools.
 
 ## Commands
 
@@ -43,7 +43,7 @@ There is no linter configured. `./start.sh` exits if port 1420 is taken. `./buil
 - The webview has no filesystem or network plugin permissions (`src-tauri/capabilities/main.json`, CSP in `tauri.conf.json`). All disk access goes through custom commands.
 - To add a command, implement it in the relevant Rust module, register it in `generate_handler!` in `src-tauri/src/lib.rs`, and call it from `useDocumentWorkspace.ts`. Commands that touch files, hashes, or images use `#[tauri::command(async)]`, and native menu changes must run on the main thread.
 - Commands return bare string error codes such as `OUT_OF_SCOPE` or `CONFLICT`. Each starts with `crate::require_workspace_window(&window)?`.
-- Document windows are labeled `main` or `workspace-*`. A new window pattern must be allowed in both the capabilities file and `is_workspace_window` in `lib.rs`. Settings are a window of their own, labeled `settings` (`windows.rs`), so they can sit on another display: it holds no document, runs `useSettingsWindow.ts` instead of the workspace hook, and may call only the commands that start with `require_app_window` (settings, the font list, the AI configuration). A change made there reaches the document windows through the `settings-changed` broadcast. The dialog over the document remains for the browser preview and as a fallback.
+- Document windows are labeled `main` or `workspace-*`. A new window pattern must be allowed in both the capabilities file and `is_workspace_window` in `lib.rs`. Settings are a window of their own, labeled `settings` (`windows.rs`), so they can sit on another display: it holds no document, runs `useSettingsWindow.ts` instead of the workspace hook, and may call only the commands that start with `require_app_window` (settings, the font list, the AI configuration, phone viewing). A change made there reaches the document windows through the `settings-changed` broadcast. The dialog over the document remains for the browser preview and as a fallback.
 - The native menu is built in `lib.rs` and emits `menu-action` to the focused window. Menu labels are localized in `native_menu.rs`, separately from the frontend strings in `src/app/i18n.ts`, so language changes touch both.
 
 ### Path authority
@@ -85,9 +85,15 @@ The frontend never supplies arbitrary paths for reading or writing. Rust stores 
 
 ### AI assistant
 
-- Off by default. `src-tauri/src/ai.rs` is the only code that makes network requests: streaming chat to the address in `ai.json`, over the OpenAI-compatible protocol or Anthropic's messages protocol, with each provider's API key in the macOS Keychain, bound to the address it was entered for. Besides DeepSeek, OpenAI and the old single `custom` slot, the user adds providers of their own (`ai_add_provider`, `ai_remove_provider`; presets in `features/ai/presets.ts`, loaded with the settings pages). The webview's CSP and capabilities stay closed, so never add a frontend `fetch` for it.
+- Off by default. `src-tauri/src/ai.rs` is the only code that makes outgoing network requests (phone viewing only listens, below): streaming chat to the address in `ai.json`, over the OpenAI-compatible protocol or Anthropic's messages protocol, with each provider's API key in the macOS Keychain, bound to the address it was entered for. Besides DeepSeek, OpenAI and the old single `custom` slot, the user adds providers of their own (`ai_add_provider`, `ai_remove_provider`; presets in `features/ai/presets.ts`, loaded with the settings pages). The webview's CSP and capabilities stay closed, so never add a frontend `fetch` for it.
 - `src/features/ai/prompts.ts` builds messages and cuts or splits long documents; `src/app/aiAssistant.ts` holds the drawer state and receives its IPC from `useDocumentWorkspace.ts`. Answers are rendered through the preview renderer so they are sanitized like any document.
 - Tests use a local mock server (Rust) or a fake transport (Vitest). Never put a real key in code, logs, tests or documents.
+
+### Phone viewing
+
+- Off by default (T140–T147). With it on, `src-tauri/src/remote/` serves the folders the user shared, read-only, to phones paired with Mino Reader (`mobile/`): `server.rs` listens only on private LAN addresses, over TLS with a self-signed certificate whose key is in the Keychain (`tls.rs`) and which the phone pins from the pairing QR code; a phone pairs with a one-time code and the user's yes in a native dialog (`pairing.rs`), and every request carries its key. The protocol (types, path rules, codes) is the crate `crates/remote-protocol`, shared by both apps.
+- Shared folders are a grant of their own in `remote.json` (`shares.rs`), apart from the folders open in windows; a phone names a root id and a relative path, and `read.rs` opens each level by handle, rejecting links, hidden names and what the sidebar ignores. The switch, the keep-awake option (an IOKit assertion, `power.rs`), the port, the certificate and the paired phones are in the same record, not in the settings.
+- `service.rs` runs it inside the app and holds the settings page's commands (`remote_*`, `require_app_window`); it starts again at launch when left on, and emits `remote-state` (`off`, `on`, `active`) for the status bar and `remote-changed` for the page. The page (`components/RemoteSettings.tsx`, with its IPC in `remoteViewing.ts`) loads on demand and carries its own English text, because the entry chunk is at its budget. `cargo run --example remote_dev_server -- <folder>` (debug builds only) runs the server without the app, for testing the phone.
 
 ### Limits and exports
 

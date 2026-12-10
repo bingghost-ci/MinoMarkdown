@@ -1,11 +1,13 @@
 //! Phone viewing (T140–T147): the Mac side. The phone reads, never writes, and only inside folders the user chose
 //! to share. `shares` keeps those folders and `read` answers what the phone asks of them; `server` is the only part
 //! that touches the network, with `tls` and `pairing` deciding who may talk to it and `network` where it listens.
+//! `service` runs it inside the app and holds the settings page's commands; `power` keeps the Mac awake on request.
 
 #[cfg(debug_assertions)]
 pub mod dev;
 pub mod network;
 pub mod pairing;
+pub mod power;
 pub mod read;
 pub mod server;
 pub mod shares;

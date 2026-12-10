@@ -23,7 +23,6 @@ mod pdf_export;
 mod default_app;
 // Phone viewing (T140–T142). The settings page of T142 turns it on.
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
 mod remote;
 
 /// The phone viewing server without the app, for development only (`cargo run --example remote_dev_server`).
@@ -90,6 +89,7 @@ pub fn run() {
         .manage(windows::ActiveWindow::default())
         .manage(windows::SettingsTab::default())
         .manage(ai::AiState::default())
+        .manage(remote::service::RemoteService::default())
         .setup(|app| {
             let handle = app.handle();
             windows::show_if_webview_stalls(handle.clone(), "main".into());
@@ -99,6 +99,9 @@ pub fn run() {
             std::thread::spawn(move || recent::refresh_menu(&recent_handle));
             #[cfg(target_os = "macos")]
             native_menu::install_dock_menu(handle);
+            // Phone viewing starts again when the user left it on (T142); otherwise nothing listens.
+            let remote_handle = handle.clone();
+            tauri::async_runtime::spawn(async move { remote_handle.state::<remote::service::RemoteService>().resume(&remote_handle).await });
             Ok(())
         })
         .menu(|app| {
@@ -154,6 +157,7 @@ pub fn run() {
                     } else if title == app.package_info().name || title == "Mino" {
                         submenu.insert_items(&[
                             &native_menu::item(app, "preferences", english)?,
+                            &native_menu::item(app, "phone-viewing", english)?,
                             &PredefinedMenuItem::separator(app)?,
                         ], 2)?;
                         for existing in submenu.items()? {
@@ -216,11 +220,12 @@ pub fn run() {
                 if let Some((label, id)) = context_menu::target(rest) {
                     if app.get_webview_window(label).is_some() { context_menu::chosen(app, label, id); }
                 }
-            } else if event.id().as_ref() == "preferences" {
+            } else if matches!(event.id().as_ref(), "preferences" | "phone-viewing") {
                 // Opened from here and not through a document window, so the menu item also works while the
-                // settings window itself is in front.
-                if windows::open_settings(app, None).is_err() {
-                    if let Some(window) = focused_workspace(app) { let _ = app.emit_to(window.label(), "menu-action", "preferences"); }
+                // settings window itself is in front. Phone Viewing opens its page (T142).
+                let id = event.id().as_ref();
+                if windows::open_settings(app, (id == "phone-viewing").then_some("remote")).is_err() {
+                    if let Some(window) = focused_workspace(app) { let _ = app.emit_to(window.label(), "menu-action", id); }
                 }
             } else if event.id().as_ref() == "close-tab" && windows::settings_focused(app) {
                 // ⌘W closes the window in front: the settings window, not a document behind it.
@@ -331,6 +336,10 @@ pub fn run() {
             ai::ai_add_provider, ai::ai_remove_provider, ai::ai_list_models,
             ai::ai_chat,
             ai::ai_cancel,
+            remote::service::remote_view, remote::service::remote_indicator,
+            remote::service::remote_set_enabled, remote::service::remote_set_keep_awake,
+            remote::service::remote_pick_folder, remote::service::remote_share_open_folder, remote::service::remote_unshare_folder,
+            remote::service::remote_remove_device, remote::service::remote_pairing,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Mino")

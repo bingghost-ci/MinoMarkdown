@@ -40,10 +40,16 @@ pub struct RemoteRecord {
     /// The server's certificate (DER, hex). Its private key is in the keychain.
     #[serde(default)]
     pub certificate: Option<String>,
+    /// Whether phone viewing is on (T142): it starts again at launch when it was left on.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether the Mac is kept from idle sleep while phone viewing is on (T142). Off unless the user turns it on.
+    #[serde(default)]
+    pub keep_awake: bool,
 }
 
 impl Default for RemoteRecord {
-    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new(), devices: Vec::new(), computer_id: super::random_hex(12), port: None, certificate: None } }
+    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new(), devices: Vec::new(), computer_id: super::random_hex(12), port: None, certificate: None, enabled: false, keep_awake: false } }
 }
 
 impl RemoteRecord {

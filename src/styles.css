@@ -204,6 +204,10 @@ button svg, summary svg { width: 16px; height: 16px; flex: none; stroke-width: 1
 .app-status { display: flex; align-items: center; gap: 16px; flex: none; height: 28px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--chrome); color: var(--secondary); font-size: 11px; }
 .status-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-mode { color: var(--muted); white-space: nowrap; }
+/* Phone viewing is on (T142); the dot turns to the accent while a phone is reading. Opens its settings page. */
+.status-remote { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 0 4px; background: none; color: var(--ui-secondary); font: inherit; white-space: nowrap; cursor: pointer; }
+.status-remote::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-muted); }
+.status-remote[data-active="true"]::before { background: var(--accent); }
 .settings-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px; background: #0007; }
 .settings-dialog { display: flex; flex-direction: column; width: min(720px, 100%); max-height: min(760px, 100%); border: 1px solid var(--line); border-radius: 14px; background: var(--chrome); color: var(--ui-text); box-shadow: 0 20px 70px #0004; overflow: hidden; }
 .settings-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px 28px 16px; }

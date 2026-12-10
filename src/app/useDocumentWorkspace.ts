@@ -42,6 +42,7 @@ import type { SourceEditor } from '../features/source/SourceEditor'
 import { settingsPatch } from './settingsSync'
 import { followSavedSettings, paintWindow, saveSettingsLater, tauriAiTransport, useDefaultMarkdownApp, useSystemDark, writeTypography } from './settingsEffects'
 import { untilCleanup } from './subscription'
+import { listen } from '@tauri-apps/api/event'
 import { bodyMenu, entryMenu, tabMenu as tabMenuItems, type BodyView, type MenuEntry } from './contextMenu'
 import type { AiSelectionAction } from '../features/ai/prompts'
 import { blobUrl, readStaged, stageAssets, type StagedAsset } from './binary'
@@ -114,7 +115,7 @@ type OpenIntent = { token: string; name: string; kind: 'document' | 'image' | 'f
 type NativeImageIntent = { name: string; mime: string; staged: string }
 export type Settings = ReadingSettings & { schemaVersion: number; sidebarWidth: number; outlineWidth: number; aiWidth: number; windowWidth: number; windowHeight: number; showFileToolbar: boolean; showSidebar: boolean; showOutline: boolean; autoSave: boolean; autoSaveSeconds: number; restoreSession: boolean; editorWidth: 'centered' | 'wide'; language: Language }
 export const defaultSettings: Settings = { ...defaultReadingSettings, schemaVersion: 1, sidebarWidth: 230, outlineWidth: 240, aiWidth: 400, windowWidth: 1100, windowHeight: 760, showFileToolbar: false, showSidebar: true, showOutline: false, autoSave: false, autoSaveSeconds: 30, restoreSession: false, editorWidth: 'centered', language: 'zh-CN' }
-export type SettingsTab = 'appearance' | 'code' | 'diagrams' | 'typography' | 'reading' | 'workspace' | 'ai'
+export type SettingsTab = 'appearance' | 'code' | 'diagrams' | 'typography' | 'reading' | 'workspace' | 'ai' | 'remote'
 /**
  * What the settings pages need from their host: the workspace when they are shown as a dialog over a document, or
  * `useSettingsWindow` when they fill the settings window (T113).
@@ -764,6 +765,13 @@ export function useDocumentWorkspace() {
   useEffect(() => {
     if (!desktop) return
     return untilCleanup(getCurrentWindow().listen<string>('reveal-document', (event) => revealRef.current(event.payload)))
+  }, [desktop])
+  // Phone viewing (T142): whether it is on and whether a phone is reading, for the status bar.
+  const [remoteState, setRemoteState] = useState('off')
+  useEffect(() => {
+    if (!desktop) return
+    void invoke<string>('remote_indicator').then(setRemoteState, () => undefined)
+    return untilCleanup(listen<string>('remote-state', (event) => setRemoteState(event.payload)))
   }, [desktop])
 
   /** Takes a tab out of the bar and shows its neighbour, or an empty document when it was the last. */
@@ -2018,6 +2026,7 @@ export function useDocumentWorkspace() {
     if (action === 'view-sidebar') updateSettings((current) => ({ showSidebar: !current.showSidebar }))
     if (action === 'view-outline') updateSettings((current) => ({ showOutline: !current.showOutline }))
     if (action === 'preferences') openSettings()
+    if (action === 'phone-viewing') openSettings('remote')
     if (action === 'recover-drafts') {
       setDraftsOpen(true)
       refreshDrafts()
@@ -2796,7 +2805,7 @@ export function useDocumentWorkspace() {
     onStatus: setStatus,
   })
   const sourceDark = style.dark
-  return useStableFunctions({ openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
+  return useStableFunctions({ remoteState, openSettings, openBodyMenu, openTabMenu, openEntryMenu, openRootMenu, documentRename, setDocumentRename, confirmDocumentRename, updateSettings, activeEntryToken: document.entryToken, findCapped, queueFind, plain, isPdf, tableView, setTableView, pdfBridge, pdfPages: pdfPages?.id === document.id ? pdfPages.pages : null, selectedDirectory, previewPartial, ai, panel, setPanel, defaultApp, systemFonts, loadSystemFonts, pickStyle, toggleDayNight, latinLayout, style, sourceDark, reading, setReading, lightbox, setLightbox, openImageFromClick, findOptions, findRegexBlocked, setFindOptions, scheduleDerivedRefresh, wordCounts, openSearchHit, runWorkspaceSearch, searchQuery, searchState, setSearchQuery, goToOutlineItem, outlineItems, notice, setNotice, activeConflict, showDiskDiff, useDiskVersion, saveConflictCopyAs, refreshDrafts, diskDiff, setDiskDiff, findOpen, findQuery, setFindQuery, replaceText, setReplaceText, findCount, runFind, findStep, replaceOne, replaceEvery, closeFind, tablePicker, setTablePicker, activeTabKey, adapter, applyLink, busy, checkRoundTrip, chooseWorkspace, closeTabs, closeWorkspace, createEntry, desktop, detachTab, discardDraft, document, draftPreview, drafts, draftsOpen, editorHost, exportPage, exportSnapshotMD, flushSourceText, imageAltOpen, imageAltText, imageInput, imageInputAction, linkHref, linkOpen, loadChildren, newDocument, newEntryName, newEntryType, onPreviewClick, onAnswerClick, openDocument, openPath, openTablePickerFromToolbar, openWorkspaceEntry, persistenceLabel, previewDraft, previewHtml, previewPending, previewRoot, recoverDraft, renameEntry, moveEntry, renameName, renaming, reorderTabs, saveDocument, selectSample, selectedEntry, session, sessionRef, setDraftsOpen, setImageAltOpen, setImageAltText, setLinkHref, setLinkOpen, setNewEntryName, setNewEntryType, setRenameName, setRenaming, setSelectedDirectory, setSelectedEntry, setSettingsOpen, setSettingsTab, setSourceView, setStatus, settings, settingsOpen, settingsTab, sidebarOpen, sourceEditor, sourceView: sourceShown, status, switchTab, switchToSource, switchToVisual, t, tabDragRef, tabs, toggleDirectory, toolbar, trashEntry, tree, updateSession, workspaces }, STABLE_EXCEPT)
 }
 
 export type DocumentWorkspace = ReturnType<typeof useDocumentWorkspace>

@@ -287,6 +287,7 @@ const english: Record<string, string> = {
   '打开、新建、保存等按钮；也可从菜单栏使用这些功能': 'Buttons for open, new, and save. These actions are also in the menu bar.',
   '界面语言': 'Interface Language', '中文': 'Chinese', '英文': 'English',
   '自定义阅读、写作和工作区': 'Make reading, writing, and the workspace your own',
+  '手机查看': 'Phone Viewing', '手机正在查看': 'A phone is reading', '手机查看已开': 'Phone Viewing on',
   '设置分类': 'Settings Sections', '编辑器': 'Editor', '工作区': 'Workspace',
   '菜单、按钮和提示使用的语言': 'Language used for menus, buttons, and messages',
   '页面': 'Page',
