@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "main",
+  "description": "The reader's only window has no filesystem or network plugin permissions: the Rust side reads from the paired Mac.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,21 @@
+:root {
+  color-scheme: light dark;
+  --paper: #fbfaf7;
+  --ink: #23221f;
+  --muted: #6d6a63;
+  --accent: #8a5a2b;
+  font-family: -apple-system, "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", system-ui, sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #1d1c1a; --ink: #e8e4dc; --muted: #a29d93; --accent: #d39a62; }
+}
+html, body, #root { margin: 0; min-height: 100%; }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.welcome { max-width: 28rem; margin: 0 auto; padding: 18vh 1.5rem 2rem; }
+.welcome h1 { font-size: 1.75rem; font-weight: 600; margin: 0 0 0.75rem; }
+.welcome p { line-height: 1.6; margin: 0 0 1.5rem; }
+.welcome .hint { color: var(--muted); font-size: 0.875rem; }
+button.primary { display: block; width: 100%; padding: 0.875rem 1rem; border: 0; border-radius: 0.75rem; background: var(--accent); color: #fff; font: inherit; font-size: 1rem; }
+button.primary:disabled { opacity: 0.6; }

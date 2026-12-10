@@ -17,6 +17,7 @@ for arg in "$@"; do
       printf '  dist, dist-package (ZIP and manifest), src-tauri/target (debug and release builds,\n'
       printf '  Mino.app, dSYM, source maps and Cargo caches), the generated Tauri schemas, the Vite cache,\n'
       printf '  release symbols left in Symbols/ by older versions of install.sh,\n'
+      printf '  the Android app'"'"'s builds (mobile/dist, mobile/dist-apk, mobile/src-tauri/target, Gradle output),\n'
       printf '  and mino-* folders that tests left in the temporary directories (older than an hour).\n\n'
       printf '  --deps      also remove node_modules (run npm ci before the next build)\n'
       printf '  --dry-run   list what would be removed and remove nothing\n'
@@ -48,7 +49,9 @@ remove() {
 
 # Every path is relative to the project and listed in .gitignore; nothing tracked by Git is removed.
 log_step 'Removing build output'
-for target in dist dist-package src-tauri/target src-tauri/gen/schemas node_modules/.vite node_modules/.vite-temp; do
+for target in dist dist-package src-tauri/target src-tauri/gen/schemas node_modules/.vite node_modules/.vite-temp \
+  mobile/dist mobile/dist-apk mobile/src-tauri/target mobile/src-tauri/gen/schemas mobile/src-tauri/gen/android/.gradle \
+  mobile/src-tauri/gen/android/app/build mobile/src-tauri/gen/android/buildSrc/build mobile/src-tauri/gen/android/build; do
   remove "$target"
 done
 remove Symbols

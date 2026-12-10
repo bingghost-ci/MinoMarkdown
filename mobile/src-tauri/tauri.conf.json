@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mino 阅读",
+  "mainBinaryName": "mino-reader",
+  "version": "1.1.0",
+  "identifier": "app.mino.reader",
+  "build": {
+    "beforeBuildCommand": "npx vite build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "label": "main", "title": "Mino 阅读" }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob: mino-remote: http://mino-remote.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data: mino-remote: http://mino-remote.localhost; script-src 'self'; connect-src ipc: http://ipc.localhost",
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["../../src-tauri/icons/32x32.png", "../../src-tauri/icons/128x128.png", "../../src-tauri/icons/128x128@2x.png", "../../src-tauri/icons/icon.png"],
+    "android": { "minSdkVersion": 26 }
+  }
+}
