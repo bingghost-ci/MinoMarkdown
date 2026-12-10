@@ -111,6 +111,16 @@ pub fn ensure_directory_at(parent: &std::fs::File, name: &std::ffi::CStr, mode: 
     }
 }
 
+/// What an entry of an open directory is, never through a link: `None` when there is no such entry, and
+/// `OUT_OF_SCOPE` when it cannot be examined.
+#[cfg(target_os = "macos")]
+pub fn stat_at(directory: &std::fs::File, name: &std::ffi::CStr) -> Result<Option<libc::stat>, String> {
+    use std::os::fd::AsRawFd;
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(directory.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } == 0 { return Ok(Some(stat)); }
+    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err("OUT_OF_SCOPE".into()) }
+}
+
 /// The error code for an entry that could not be opened: missing, or refused (a link, no permission).
 pub fn missing_or_refused(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound { "NOT_FOUND" } else { "OUT_OF_SCOPE" }.into()

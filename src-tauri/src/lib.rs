@@ -20,6 +20,10 @@ mod positions;
 mod context_menu;
 mod pdf_export;
 mod default_app;
+// Phone viewing (T140). Nothing calls it until the server of T141 is in place.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod remote;
 
 use tauri::{Emitter, Manager};
 use tauri::menu::{Menu, MenuItemKind, PredefinedMenuItem, Submenu};

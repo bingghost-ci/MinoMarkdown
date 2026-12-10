@@ -22,6 +22,7 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 percent-encoding = "=2.3.2"
 tauri = { version = "=2.12.4", features = [] }
 tauri-plugin-dialog = "2"
+mino-remote-protocol = { path = "../crates/remote-protocol" }
 # HTTP for the AI assistant. TLS comes from macOS (Secure Transport) and uses the system trust store.
 ureq = { version = "=3.5.1", default-features = false, features = ["native-tls-no-default"] }
 encoding_rs = "=0.8.42"

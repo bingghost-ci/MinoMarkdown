@@ -50,8 +50,11 @@ pub struct SearchResults { hits: Vec<SearchHit>, truncated: bool, skipped: usize
 pub struct SearchState(Mutex<HashMap<String, Arc<AtomicU64>>>);
 
 /// Files the sidebar lists: every kind the app opens (T81).
-fn is_document(path: &Path) -> bool { DocumentKind::of(path).is_some() }
-fn ignored(name: &str) -> bool { name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build" | "assets" | "venv" | "__pycache__") }
+pub(crate) fn is_document(path: &Path) -> bool { DocumentKind::of(path).is_some() }
+/// The order of a folder's entries in the sidebar, and on the phone: folders first, then by name without regard
+/// to case. Used as a cached sort key, so the lowercase names are made once, not for every comparison (T100).
+pub(crate) fn listing_order(name: &str, directory: bool) -> (bool, String, String) { (!directory, name.to_lowercase(), name.to_owned()) }
+pub(crate) fn ignored(name: &str) -> bool { name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build" | "assets" | "venv" | "__pycache__") }
 fn valid_name(name: &str, directory: bool) -> bool {
     !name.is_empty() && name.len() <= 200 && name == name.trim() && !ignored(name) && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control) && (directory || file_kinds::is_text_path(Path::new(name)))
 }
@@ -76,12 +79,7 @@ fn entry_name(name: &std::ffi::OsStr) -> Result<std::ffi::CString, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn entry_stat(directory: &fs::File, name: &std::ffi::CString) -> Result<Option<libc::stat>, String> {
-    use std::os::fd::AsRawFd;
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatat(directory.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } == 0 { return Ok(Some(stat)); }
-    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err("OUT_OF_SCOPE".into()) }
-}
+use crate::fs::stat_at as entry_stat;
 
 #[cfg(target_os = "macos")]
 fn same_directory(parent: &Path, directory: &fs::File) -> Result<(), String> {
@@ -240,7 +238,7 @@ fn list_at(store: &WorkspaceStore, token: &str, offset: usize) -> Result<Childre
         children.push((name, path, kind.is_dir()));
     }
     // Folders first, then by name without regard to case; the lowercase names are made once, not for every comparison (T100).
-    children.sort_by_cached_key(|(name, _, directory)| (!*directory, name.to_lowercase(), name.clone()));
+    children.sort_by_cached_key(|(name, _, directory)| listing_order(name, *directory));
     let total = children.len();
     let current_paths: HashSet<_> = children.iter().map(|(_, path, directory)| (path.clone(), *directory)).collect();
     let page = children.into_iter().skip(offset).take(PAGE_SIZE).collect::<Vec<_>>();
@@ -515,7 +513,7 @@ fn snippet_around(line: &str, match_char: usize) -> String {
     line.chars().skip(start).take(SNIPPET_CHARS).collect::<String>().trim().to_owned()
 }
 
-struct FileHit { path: PathBuf, relative: String, line: usize, snippet: String, occurrence: usize }
+pub(crate) struct FileHit { pub path: PathBuf, pub relative: String, pub line: usize, pub snippet: String, pub occurrence: usize }
 
 /// Appends this document's matches, at most `MAX_HITS_PER_FILE`. `occurrence` counts every match before the hit.
 fn search_text(text: &str, query: &str, path: &Path, relative: &str, hits: &mut Vec<FileHit>) {
@@ -547,8 +545,26 @@ fn search_at(store: &WorkspaceStore, root_token: &str, query: &str, canceled: im
     let grant = store.grant(root_token)?;
     if grant.workspace != root_token || !grant.directory { return Err("OUT_OF_SCOPE".into()); }
     let root = checked_path(&grant)?;
+    let Some((hits, truncated, skipped)) = search_root(&root, query, &canceled)? else { return Ok(SearchResults::default()) };
+    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let mut existing: HashMap<PathBuf, String> = map.iter().filter(|(_, entry)| entry.workspace == grant.workspace && !entry.directory).map(|(token, entry)| (entry.path.clone(), token.clone())).collect();
+    let mut results = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let token = existing.entry(hit.path.clone()).or_insert_with(|| format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed))).clone();
+        let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        map.entry(token.clone()).or_insert_with(|| EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path: hit.path.clone(), directory: false });
+        results.push(SearchHit { token, name, path: hit.relative, line: hit.line, snippet: hit.snippet, occurrence: hit.occurrence });
+    }
+    Ok(SearchResults { hits: results, truncated, skipped })
+}
+
+/// Searches the text files under `root`, a canonical folder, as the sidebar's search does: the hits (at most
+/// `MAX_SEARCH_HITS`), whether there were more, and how many files or folders could not be read. `None` for an empty
+/// query. The desktop sidebar and phone viewing (T140) share it.
+pub(crate) fn search_root(root: &Path, query: &str, canceled: &impl Fn() -> bool) -> Result<Option<(Vec<FileHit>, bool, usize)>, String> {
+    let root = root.to_path_buf();
     let query = query.trim().to_lowercase();
-    if query.is_empty() { return Ok(SearchResults::default()); }
+    if query.is_empty() { return Ok(None); }
     if query.chars().count() > MAX_SEARCH_QUERY_CHARS { return Err("INVALID_QUERY".into()); }
     let mut pending = vec![root.clone()];
     let mut hits: Vec<FileHit> = Vec::new();
@@ -580,16 +596,7 @@ fn search_at(store: &WorkspaceStore, root_token: &str, query: &str, canceled: im
     let truncated = hits.len() > MAX_SEARCH_HITS;
     hits.truncate(MAX_SEARCH_HITS);
     if canceled() { return Err("SEARCH_CANCELED".into()); }
-    let mut map = store.0.lock().map_err(|_| "IO_ERROR")?;
-    let mut existing: HashMap<PathBuf, String> = map.iter().filter(|(_, entry)| entry.workspace == grant.workspace && !entry.directory).map(|(token, entry)| (entry.path.clone(), token.clone())).collect();
-    let mut results = Vec::with_capacity(hits.len());
-    for hit in hits {
-        let token = existing.entry(hit.path.clone()).or_insert_with(|| format!("entry-{}", NEXT_ENTRY.fetch_add(1, Ordering::Relaxed))).clone();
-        let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        map.entry(token.clone()).or_insert_with(|| EntryGrant { workspace: grant.workspace.clone(), root: grant.root.clone(), path: hit.path.clone(), directory: false });
-        results.push(SearchHit { token, name, path: hit.relative, line: hit.line, snippet: hit.snippet, occurrence: hit.occurrence });
-    }
-    Ok(SearchResults { hits: results, truncated, skipped })
+    Ok(Some((hits, truncated, skipped)))
 }
 
 /// An empty query is how the frontend stops a search that is still running.

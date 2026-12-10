@@ -11,3 +11,6 @@ Symbols/
 
 # Third-party source kept for local reference only; never committed.
 /opensource/
+
+# A library crate built for its tests only; the app pins its versions in src-tauri/Cargo.lock.
+/crates/*/Cargo.lock

@@ -1,0 +1,12 @@
+[package]
+name = "mino-remote-protocol"
+version = "1.1.0"
+description = "What the Mac and the phone say to each other for phone viewing (T140)"
+authors = ["MinoMarkdown contributors"]
+license = "MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
