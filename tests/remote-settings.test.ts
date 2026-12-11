@@ -38,6 +38,7 @@ function fakeService() {
       if (command === 'remote_set_password') {
         if ([...(args!.password as string)].length < 4) throw 'INVALID_PASSWORD'
         view.passwordSet = true
+        view.enabled = true
       }
       if (command === 'remote_set_share_open') view.shareOpen = args!.shareOpen as boolean
       sync()

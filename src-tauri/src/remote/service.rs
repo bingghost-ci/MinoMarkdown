@@ -301,7 +301,8 @@ pub async fn remote_remove_device(app: AppHandle, window: tauri::WebviewWindow, 
 pub async fn remote_set_password(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, password: String) -> Result<View, String> {
     crate::require_app_window(&window)?;
     let password = super::pairing::Password::new(&password).ok_or("INVALID_PASSWORD")?;
-    service.change(&app, |record| { record.password = Some(password); Ok(()) }).await
+    // Setting a password means the user wants phones to connect: phone viewing turns on with it, one step fewer.
+    service.change(&app, |record| { record.password = Some(password); record.enabled = true; Ok(()) }).await
 }
 
 /// Whether the folders open in Mino's windows are shared with phones as well.
