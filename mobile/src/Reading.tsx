@@ -24,6 +24,8 @@ type Props = {
 const POSITION_SAVE_MS = 600
 /** Scrolling less than this does not count as going up or down: a finger at rest still moves a little. */
 const SCROLL_SLACK = 12
+/** How long after the page loads its own movement is not taken for the reader's. */
+const SETTLE_MS = 1000
 /** How far down the top bar reaches over the page: a heading is passed once it reaches the bar's lower edge. */
 const BAR_BOTTOM = 72
 
@@ -99,12 +101,14 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
     scroller.scrollTop = position.current * scroller.scrollHeight
     const fraction = () => { const room = scroller.scrollHeight - scroller.clientHeight; return room > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / room)) : 1 }
     let last = scroller.scrollTop
+    // The page still settles for a moment (fonts, the place restored): what it moves then is not the reader scrolling.
+    const settled = Date.now() + SETTLE_MS
     onProgress?.({ fraction: fraction(), direction: null })
     document.defaultView?.addEventListener('scroll', () => {
       if (scroller.scrollHeight <= 0) return
       position.current = Math.min(1, scroller.scrollTop / scroller.scrollHeight)
       const moved = scroller.scrollTop - last
-      if (Math.abs(moved) >= SCROLL_SLACK) { onProgress?.({ fraction: fraction(), direction: moved > 0 ? 'down' : 'up' }); last = scroller.scrollTop }
+      if (Math.abs(moved) >= SCROLL_SLACK) { onProgress?.({ fraction: fraction(), direction: Date.now() < settled ? null : moved > 0 ? 'down' : 'up' }); last = scroller.scrollTop }
       window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => savePosition(positionKey, Math.round(position.current * 10000) / 10000), POSITION_SAVE_MS)
     }, { passive: true })

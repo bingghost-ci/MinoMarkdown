@@ -26,7 +26,7 @@ beforeAll(() => {
  * Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. `state.away` makes
  * the Mac unreachable, with the copies of what was read before; `change()` answers the pending `watch`.
  */
-function fakeApi(options: { failInfo?: string; paired?: boolean } = {}) {
+function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { root: string; path: string }[] } = {}) {
   const computers: ComputerView[] = options.paired ? [{ id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:47615' }] : []
   const calls: string[] = []
   const tree: Record<string, ListPage[]> = {
@@ -58,7 +58,7 @@ function fakeApi(options: { failInfo?: string; paired?: boolean } = {}) {
       if (operation === 'search') return { hits: [{ path: 'b.md', name: 'b.md', line: 3, snippet: '找到的一行', occurrence: 0 }, { path: '笔记/c.md', name: 'c.md', line: 1, snippet: '另一行', occurrence: 0 }], truncated: false, skipped: 0 } as T
       if (operation === 'info') {
         if (failInfo) throw failInfo
-        return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }] } as T
+        return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }], openFiles: options.openFiles } as T
       }
       if (operation === 'list') return tree[body.path as string][(body.offset as number) === 0 ? 0 : 1] as T
       if (operation === 'file') {
@@ -365,6 +365,36 @@ describe('Mino Reader', () => {
     await click(button(page, '删除这台电脑'))
     expect(calls).toContain('forget mac-1')
     expect(page.querySelector('.computer')).toBeNull()
+  })
+
+  it('lists the documents open in Mino on the home screen, and reads them one after another', async () => {
+    const { api } = fakeApi({ paired: true, openFiles: [{ root: 'root-1', path: '笔记/c.md' }, { root: 'root-1', path: 'a.md' }, { root: 'gone', path: 'x.md' }] })
+    const page = await show(api)
+    await vi.waitFor(() => expect(page.textContent).toContain('在 Mino 里打开着的文档'))
+    expect([...page.querySelectorAll('.open-files strong')].map((item) => item.textContent)).toEqual(['c.md', 'a.md'])
+    expect(page.querySelector('.open-files small')?.textContent).toBe('Notes › 笔记')
+    await click(button(page, 'c.mdNotes › 笔记'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
+    expect(page.querySelector<HTMLButtonElement>('.sibling')!.disabled).toBe(true)
+    await click(page.querySelector<HTMLElement>('.sibling.is-next')!)
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await goBack()
+    expect(page.textContent).toContain('在 Mino 里打开着的文档')
+  })
+
+  it('keeps looking on the home screen: a Mac that turns phone viewing on later shows up with no tap', async () => {
+    const { api } = fakeApi()
+    let on = false
+    const nearby = api.nearby
+    api.nearby = async () => on ? nearby() : []
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const page = await show(api)
+      await vi.waitFor(() => expect(page.textContent).toContain('没有找到其他 Mac'))
+      on = true
+      await act(async () => { vi.advanceTimersByTime(8000) })
+      await vi.waitFor(() => expect(page.textContent).toContain('客厅的 Mac'))
+    } finally { vi.useRealTimers() }
   })
 
   it('pairs at an address typed by hand, and every error code has a sentence', async () => {

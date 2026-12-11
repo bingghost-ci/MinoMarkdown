@@ -59,6 +59,8 @@ form button, .error button, .more { border: 1px solid var(--line); border-radius
 .reach.is-away::before { background: #c98a1b; }
 .computer .list li:last-child { border-bottom: 0; }
 .computer .list { border-top: 1px solid var(--line); }
+.computer-section { margin: 0.75rem 0 0.25rem; color: var(--muted); font-size: 0.75rem; font-weight: 500; }
+.computer .open-files { margin-bottom: 0.25rem; }
 .spin { width: 1.25rem; height: 1.25rem; margin: 0 0.625rem; color: var(--muted); animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-top: 1.75rem; }

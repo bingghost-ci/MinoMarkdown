@@ -112,6 +112,27 @@ impl RemoteRecord {
         self.shares.iter().map(|share| root_of(share, false)).chain(self.open_shares(open).iter().map(|share| root_of(share, true))).collect()
     }
 
+    /// The documents in `files` that lie inside a shared or open folder, named by that folder's id and the path
+    /// relative to it (the deepest folder wins), in the order given and without hidden names. Reading one goes
+    /// through `folder` and `read.rs` again, so this list grants nothing by itself.
+    pub fn open_files(&self, open: &[PathBuf], files: &[PathBuf]) -> Vec<mino_remote_protocol::OpenFile> {
+        let folders: Vec<SharedFolder> = self.shares.iter().cloned().chain(self.open_shares(open)).collect();
+        let mut found: Vec<mino_remote_protocol::OpenFile> = Vec::new();
+        for file in files {
+            let Some(folder) = folders.iter().filter(|folder| file.starts_with(&folder.path)).max_by_key(|folder| folder.path.components().count()) else { continue };
+            let Ok(relative) = file.strip_prefix(&folder.path) else { continue };
+            let parts: Option<Vec<String>> = relative.components().map(|part| match part {
+                std::path::Component::Normal(name) => name.to_str().filter(|name| !name.starts_with('.')).map(str::to_owned),
+                _ => None,
+            }).collect();
+            let Some(parts) = parts.filter(|parts| !parts.is_empty()) else { continue };
+            let path = parts.join("/");
+            if mino_remote_protocol::split_relative(&path).is_err() || found.iter().any(|seen| seen.root == folder.id && seen.path == path) { continue }
+            found.push(mino_remote_protocol::OpenFile { root: folder.id.clone(), path });
+        }
+        found
+    }
+
     /// The folder a phone names by its id, checked again now: it must still be a folder at the very path that was
     /// shared (or is open), with no link put in its place or above it. A folder that was moved or deleted is
     /// `NOT_FOUND`; one closed in Mino, or no longer shared, `OUT_OF_SCOPE`.
@@ -204,6 +225,20 @@ mod tests {
         assert_eq!(record.roots(&windows).len(), 1);
         assert_eq!(record.folder(&roots[1].id, &windows), Err("OUT_OF_SCOPE".into()));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn documents_open_in_mino_are_listed_by_the_deepest_shared_folder_that_holds_them() {
+        let outer = PathBuf::from("/Users/someone/Notes");
+        let inner = outer.join("work");
+        let mut record = RemoteRecord::default();
+        record.shares.push(SharedFolder { id: "outer-id".into(), path: outer.clone() });
+        let files = vec![inner.join("plan.md"), outer.join("a.md"), outer.join(".hidden/b.md"), PathBuf::from("/elsewhere/c.md"), outer.join("a.md")];
+        let found = record.open_files(std::slice::from_ref(&inner), &files);
+        let named: Vec<(&str, &str)> = found.iter().map(|file| (file.root.as_str(), file.path.as_str())).collect();
+        assert_eq!(named, vec![(open_root_id(&inner).as_str(), "plan.md"), ("outer-id", "a.md")], "hidden, outside and repeated files are left out");
+        record.share_open = false;
+        assert_eq!(record.open_files(&[inner], &files)[0].path, "work/plan.md");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronRight, Ellipsis, Eye, EyeOff, FolderOpen, HardDriveDownload, History, KeyRound, Laptop, LoaderCircle, RefreshCw, Wifi } from 'lucide-react'
+import { ChevronRight, Ellipsis, Eye, EyeOff, FileText, FolderOpen, HardDriveDownload, History, KeyRound, Laptop, LoaderCircle, RefreshCw, Wifi } from 'lucide-react'
 import { placeKey } from './memory'
 import { messageFor, t } from './messages'
 import { nameOf, type Reach, type Reader } from './useReader'
@@ -33,9 +33,16 @@ export function Home({ reader }: { reader: Reader }) {
         </div>
         {needsPassword(reach) && <button type="button" className="primary" onClick={() => setAsking({ name: computer.name, address: computer.address ?? '' })}><KeyRound aria-hidden="true" />{t('重新输入密码')}</button>}
         {roots.length === 0 && reach?.state === 'online' && <p className="hint">{t('这台电脑还没有共享文件夹：在电脑的 Mino 里打开一个文件夹，或在“手机查看”里添加。')}</p>}
-        <ul className="list">{roots.map((root) => <li key={root.id}>
+        {reach?.state === 'online' && reader.openFilesOf(computer.id).length > 0 && <>
+          <h3 className="computer-section">{t('在 Mino 里打开着的文档')}</h3>
+          <ul className="list open-files">{reader.openFilesOf(computer.id).map((file) => <li key={`${file.root.id}:${file.path}`}>
+            <button type="button" onClick={() => reader.openOpened(computer.id, file)}><FileText aria-hidden="true" /><span><strong>{nameOf(file.path)}</strong><small>{[file.root.name, ...file.path.split('/').slice(0, -1)].join(' › ')}</small></span><ChevronRight aria-hidden="true" /></button>
+          </li>)}</ul>
+          <h3 className="computer-section">{t('文件夹')}</h3>
+        </>}
+        {reach?.state !== 'away' && <ul className="list">{roots.map((root) => <li key={root.id}>
           <button type="button" onClick={() => reader.openRoot(computer.id, root)}><FolderOpen aria-hidden="true" /><span><strong>{root.name}</strong>{root.open && <small>{t('在 Mino 里打开着')}</small>}</span><ChevronRight aria-hidden="true" /></button>
-        </li>)}</ul>
+        </li>)}</ul>}
         <ComputerMore reader={reader} id={computer.id} />
       </section>
     })}

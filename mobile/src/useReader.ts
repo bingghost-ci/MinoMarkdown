@@ -7,10 +7,14 @@ import { forgetComputer, isAway, knownInfos, placeKey, recentFiles, rememberInfo
  * Wi-Fi to pair with, the files read lately, the screen stack (home › folder tree › file, and the offline
  * documents) and what each screen has loaded. The phone's back gesture walks the stack through the page's history.
  */
+/** A file beside the one being read: in the same folder, or open in Mino as well. */
+export type Sibling = { root: Root; path: string }
+
 export type Screen =
   | { kind: 'home' }
   | { kind: 'folder'; id: string; root: Root }
-  | { kind: 'file'; id: string; root: Root; path: string }
+  /** `opened`: reached from the documents open in Mino, whose order the previous and next file then follow. */
+  | { kind: 'file'; id: string; root: Root; path: string; opened?: boolean }
   | { kind: 'offline' }
 
 /** One folder of a tree, as far as it has been listed. */
@@ -28,6 +32,8 @@ export type Opened = { key: string; document: RemoteDocument | null; saved: numb
 export type Found = { key: string; query: string; results: SearchResults | null }
 /** How long to wait before watching a file again after the computer did not answer. */
 const WATCH_RETRY_MS = 10_000
+/** How often the home screen looks for Macs again and retries the paired ones that were away. */
+const RETRY_MS = 8000
 /** Looking for a computer that is away takes many seconds; after this long its offline copy is shown meanwhile. */
 const COPY_AFTER_MS = 2500
 
@@ -57,8 +63,9 @@ export function useReader(api: ReaderApi) {
   const screen = stack[stack.length - 1]
 
   /** Asks a computer who it is: the folders it shares now. Done for every paired one when the app starts. */
-  async function connect(id: string) {
-    setReach((current) => ({ ...current, [id]: { state: 'connecting' } }))
+  /** `quiet` retries without showing “connecting”: a Mac still away keeps saying so instead of flickering. */
+  async function connect(id: string, quiet = false) {
+    if (!quiet) setReach((current) => ({ ...current, [id]: { state: 'connecting' } }))
     try {
       const info = await api.request<Info>(id, 'info', {})
       setInfos((current) => ({ ...current, [id]: info }))
@@ -70,10 +77,28 @@ export function useReader(api: ReaderApi) {
     }
   }
 
-  async function lookAround() {
-    setLooking(true)
-    try { setNearby(await api.nearby()) } catch { setNearby([]) } finally { setLooking(false) }
+  async function lookAround(quiet = false) {
+    if (!quiet) setLooking(true)
+    try { setNearby(await api.nearby()) } catch { if (!quiet) setNearby([]) } finally { if (!quiet) setLooking(false) }
   }
+
+  // On the home screen, and whenever the app comes back to the front, the phone keeps looking: a Mac that turns
+  // phone viewing on later, wakes up or comes back to the Wi-Fi shows up, a paired one connects, and the documents
+  // open in Mino are brought up to date, with no tap.
+  const latest = useRef({ computers, reach, home: true })
+  latest.current = { computers, reach, home: stack[stack.length - 1]?.kind === 'home' }
+  useEffect(() => {
+    const retry = () => {
+      const { computers: paired, reach: now, home } = latest.current
+      if (!home || document.visibilityState !== 'visible') return
+      paired.filter((computer) => { const state = now[computer.id]; return state?.state === 'online' || (state?.state === 'away' && state.code === 'UNREACHABLE') }).forEach((computer) => void connect(computer.id, true))
+      if (!paired.some((computer) => now[computer.id]?.state === 'online')) void lookAround(true)
+    }
+    const timer = window.setInterval(retry, RETRY_MS)
+    const onVisible = () => { if (document.visibilityState === 'visible') retry() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible) }
+  }, [api])
 
   useEffect(() => {
     void (async () => {
@@ -231,17 +256,30 @@ export function useReader(api: ReaderApi) {
   function openCopy(entry: OfflineEntry) { push({ kind: 'file', id: entry.id, root: { id: entry.root, name: entry.rootName }, path: entry.path }) }
   function openRoot(id: string, root: Root) { push({ kind: 'folder', id, root }) }
   function openFile(path: string) { if (screen.kind === 'folder') push({ kind: 'file', id: screen.id, root: screen.root, path }) }
+  /** The documents open in Mino on computer `id`, each with its folder; one whose folder is not listed is left out. */
+  function openFilesOf(id: string): Sibling[] {
+    const info = infos[id]
+    return (info?.openFiles ?? []).flatMap((file) => { const root = info?.roots.find((candidate) => candidate.id === file.root); return root ? [{ root, path: file.path }] : [] })
+  }
+  function openOpened(id: string, file: Sibling) { push({ kind: 'file', id, root: file.root, path: file.path, opened: true }) }
 
   /** The files beside the one on screen, in the order its folder lists them, as far as the tree has loaded it. */
-  function siblings(): { previous: string | null; next: string | null } {
-    if (screen.kind !== 'file' || treeRef.current?.key !== placeKey(screen.id, screen.root.id, '')) return { previous: null, next: null }
-    const folder = parentOf(screen.path)
-    const files = (treeRef.current.branches[folder]?.entries ?? []).filter((entry) => !entry.directory).map((entry) => join(folder, entry.name))
-    const index = files.indexOf(screen.path)
-    if (index < 0) return { previous: null, next: null }
+  /** Reached from the documents open in Mino, the others open there; else the files of its folder in the tree. */
+  function siblings(): { previous: Sibling | null; next: Sibling | null } {
+    const none = { previous: null, next: null }
+    if (screen.kind !== 'file') return none
+    let files: Sibling[]
+    if (screen.opened) files = openFilesOf(screen.id)
+    else {
+      if (treeRef.current?.key !== placeKey(screen.id, screen.root.id, '')) return none
+      const folder = parentOf(screen.path)
+      files = (treeRef.current.branches[folder]?.entries ?? []).filter((entry) => !entry.directory).map((entry) => ({ root: screen.root, path: join(folder, entry.name) }))
+    }
+    const index = files.findIndex((file) => file.root.id === screen.root.id && file.path === screen.path)
+    if (index < 0) return none
     return { previous: files[index - 1] ?? null, next: files[index + 1] ?? null }
   }
-  function openSibling(path: string) { if (screen.kind === 'file') replace({ ...screen, path }) }
+  function openSibling(file: Sibling) { if (screen.kind === 'file') replace({ ...screen, root: file.root, path: file.path }) }
 
   function retry() {
     setError(null)
@@ -285,7 +323,7 @@ export function useReader(api: ReaderApi) {
     opened: screen.kind === 'file' && opened?.key === screenKey ? opened : null,
     found: screen.kind === 'folder' && found?.key === screenKey ? found : null,
     offline, error, pairing,
-    back, pair, connect, lookAround, openRoot, toggle, openFile, openRecent, openCopy, openHit, search, retry, forget, setAddress, siblings, openSibling,
+    back, pair, connect, lookAround, openRoot, toggle, openFile, openRecent, openCopy, openHit, search, retry, forget, setAddress, siblings, openSibling, openFilesOf, openOpened,
     deleteCopies, clearCopies,
     openOffline: () => push({ kind: 'offline' }),
     clearSearch: () => setFound(null),

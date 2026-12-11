@@ -70,6 +70,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let hooks = Hooks {
         open_folders: Box::new(Vec::new),
+        open_files: Box::new(Vec::new),
         reading: Box::new(crate::settings::default_reading),
         assets: Box::new(dist_asset),
         seen: Box::new(|_| {}),

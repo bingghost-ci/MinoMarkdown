@@ -160,7 +160,16 @@ pub struct WatchReply { pub changed: Vec<Watched> }
 /// Who the Mac is: its name, its protocol version and the reading settings the phone starts from.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Info { pub name: String, pub protocol: u32, pub computer_id: String, pub reading: serde_json::Value, pub roots: Vec<Root> }
+pub struct Info {
+    pub name: String, pub protocol: u32, pub computer_id: String, pub reading: serde_json::Value, pub roots: Vec<Root>,
+    /// The documents open in Mino's windows now that lie in one of `roots`, so the phone can open them with one tap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub open_files: Vec<OpenFile>,
+}
+
+/// A document open on the Mac, named as the phone asks for a file: a root id and a path relative to it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFile { pub root: String, pub path: String }
 
 /// A phone asks to pair with the password the user set on the Mac.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

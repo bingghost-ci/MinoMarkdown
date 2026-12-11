@@ -50,6 +50,8 @@ const words: Record<string, string> = {
   '重新输入密码': 'Enter the Password Again',
   '这台电脑还没有共享文件夹：在电脑的 Mino 里打开一个文件夹，或在“手机查看”里添加。': 'This computer shares no folders yet: open a folder in Mino on the computer, or add one in Phone Viewing.',
   '在 Mino 里打开着': 'Open in Mino',
+  '在 Mino 里打开着的文档': 'Documents Open in Mino',
+  '文件夹': 'Folders',
   '最近阅读': 'Recently Read',
   '附近的电脑': 'Computers Nearby',
   '重新查找': 'Look Again',

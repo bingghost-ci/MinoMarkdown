@@ -83,9 +83,10 @@ impl RemoteService {
         let mut slot = self.remote.lock().map_err(|_| "IO_ERROR")?;
         if let Some(remote) = slot.as_ref() { return Ok(remote.clone()); }
         let path = crate::fs::app_data::record_path(app, RECORD_NAME)?;
-        let (windows, settings, assets, seer, pairer) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+        let (windows, tabs, settings, assets, seer, pairer) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
         let hooks = Hooks {
             open_folders: Box::new(move || open_folders(&windows)),
+            open_files: Box::new(move || tabs.state::<crate::documents::DocumentStore>().open_paths()),
             reading: Box::new(move || crate::settings::reading_settings(&settings)),
             assets: Box::new(move |path| crate::app_assets::bundled(&assets, path)),
             seen: Box::new(move |_| seer.state::<RemoteService>().request_seen(&seer)),

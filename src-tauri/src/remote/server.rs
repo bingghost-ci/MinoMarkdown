@@ -34,6 +34,8 @@ pub type AssetReader = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 pub struct Hooks {
     /// The folders open in Mino's windows now, shared too while `share_open` is on.
     pub open_folders: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    /// The documents open in Mino's windows now; those inside a shared or open folder are listed for the phone.
+    pub open_files: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// The reading settings the phone starts from.
     pub reading: Box<dyn Fn() -> serde_json::Value + Send + Sync>,
     /// One of the app's own fonts, textures or PDF data files, by the path `app_assets::allowed_path` accepts.
@@ -102,7 +104,9 @@ impl Remote {
 
     fn info(&self) -> Info {
         let record = self.record();
-        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots(&(self.hooks.open_folders)()) }
+        let open = (self.hooks.open_folders)();
+        let open_files = record.open_files(&open, &(self.hooks.open_files)());
+        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots(&open), open_files }
     }
 
     /// Pairs a phone that sends the password set on the Mac; no one has to be at the Mac. After `MAX_FAILURES`
@@ -342,6 +346,7 @@ mod tests {
         let windows = open.clone();
         let hooks = Hooks {
             open_folders: Box::new(move || windows.lock().unwrap().clone()),
+            open_files: Box::new(Vec::new),
             reading: Box::new(|| serde_json::json!({ "dayTheme": "white" })),
             assets: Box::new(|path| (path == "/assets/x.woff2").then(|| b"wOF2".to_vec())),
             seen: Box::new(|_| {}),

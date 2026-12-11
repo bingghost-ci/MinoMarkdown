@@ -73,6 +73,15 @@ impl DocumentStore {
         self.0.lock().map_err(|_| "IO_ERROR")?.get(token).cloned().ok_or("OUT_OF_SCOPE".into())
     }
 
+    /// The files shown in a window now (a grant with a holder), each once, sorted by path.
+    pub fn open_paths(&self) -> Vec<PathBuf> {
+        let Ok(grants) = self.0.lock() else { return Vec::new() };
+        let mut paths: Vec<PathBuf> = grants.values().filter(|grant| grant.holder.is_some()).map(|grant| grant.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     fn release(&self, token: &str) -> Result<(), String> {
         self.0.lock().map_err(|_| "IO_ERROR")?.remove(token);
         Ok(())

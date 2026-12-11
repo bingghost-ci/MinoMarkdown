@@ -156,9 +156,9 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
     {!target ? <p className="hint reading-message" role="status">{t('读取中…')}</p>
       : <Suspense fallback={<p className="hint reading-message" role="status">{t('排版中…')}</p>}><Reading api={api} target={target} positionKey={placeKey(screen.id, screen.root.id, screen.path)} settings={settings} style={style} onHeadings={setHeadings} onProgress={onProgress} onTap={() => setChrome((current) => !current)} onZoom={setZooming} /></Suspense>}
     {!pdf && <footer className="reading-foot">
-      <button type="button" className="sibling" disabled={!previous} onClick={() => previous && reader.openSibling(previous)}><ChevronLeft aria-hidden="true" /><span>{previous ? nameOf(previous) : ''}</span></button>
+      <button type="button" className="sibling" disabled={!previous} onClick={() => previous && reader.openSibling(previous)}><ChevronLeft aria-hidden="true" /><span>{previous ? nameOf(previous.path) : ''}</span></button>
       <span className="percent" aria-label={t('阅读进度')}>{progress ? `${Math.round(progress.fraction * 100)}%` : ''}</span>
-      <button type="button" className="sibling is-next" disabled={!next} onClick={() => next && reader.openSibling(next)}><span>{next ? nameOf(next) : ''}</span><ChevronRight aria-hidden="true" /></button>
+      <button type="button" className="sibling is-next" disabled={!next} onClick={() => next && reader.openSibling(next)}><span>{next ? nameOf(next.path) : ''}</span><ChevronRight aria-hidden="true" /></button>
     </footer>}
     {!pdf && progress && <div className="progress-line" style={{ '--progress': progress.fraction } as CSSProperties} aria-hidden="true" />}
     {panel === 'look' && <Appearance settings={settings} style={style} systemDark={phoneLook.systemDark} changed={Object.keys(phoneLook.look).length > 0} onChange={phoneLook.change} onClose={closePanel} />}

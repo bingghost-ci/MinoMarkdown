@@ -11,7 +11,9 @@ export type Nearby = { id: string; name: string; address: string; paired: boolea
 export type Root = { id: string; name: string; open?: boolean }
 export type Entry = { name: string; directory: boolean }
 export type ListPage = { entries: Entry[]; nextOffset: number | null }
-export type Info = { name: string; protocol: number; computerId: string; reading: Record<string, unknown>; roots: Root[] }
+/** `openFiles`: the documents open in Mino's windows that lie in one of `roots` (T148). */
+export type OpenFile = { root: string; path: string }
+export type Info = { name: string; protocol: number; computerId: string; reading: Record<string, unknown>; roots: Root[]; openFiles?: OpenFile[] }
 export type RemoteDocument = { kind: 'markdown' | 'text' | 'code' | 'pdf'; size: number; revision: string; text?: string; encoding?: string }
 export type SearchHit = { path: string; name: string; line: number; snippet: string; occurrence: number }
 export type SearchResults = { hits: SearchHit[]; truncated: boolean; skipped: number }
