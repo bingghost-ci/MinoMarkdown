@@ -8,6 +8,7 @@ import type { ReadingStyle } from '../../src/features/reading/styles'
 import { renderReadingPage, type ReadingPage } from '../../src/app/readingPage'
 import type { ReadingSettings } from '../../src/app/readingSettings'
 import type { ReaderApi, RemoteDocument } from './api'
+import { frameFace, readingFrame } from './frame'
 
 /** What a reading page is built from (T145): which Mac, shared folder and file, and what `file` gave for it. */
 export type PageTarget = { id: string; root: string; path: string; name: string; document: RemoteDocument }
@@ -70,21 +71,43 @@ function fontOf(api: ReaderApi, id: string, url: string): Promise<ArrayBuffer> {
 }
 
 /**
- * Adds a page's fonts to its frame from the bytes kept in memory; settles when they are ready or have failed (the
- * page then draws in a fallback font). The frame's CSP does not apply to a face given as bytes.
+ * Fonts this phone's WebView cannot use, by file, kept across starts: Chrome refuses a face that decodes past its
+ * size limit (the whole Chill Kai, 15 MB of WOFF2), so the page is drawn in the fallback at once instead of reading,
+ * decoding and failing on it for every page.
+ */
+const BROKEN_FONTS = 'mino-reader-broken-fonts'
+function brokenFonts(): Set<string> {
+  try { return new Set(JSON.parse(window.localStorage.getItem(BROKEN_FONTS) ?? '[]') as string[]) } catch { return new Set() }
+}
+function markBroken(url: string) {
+  const broken = brokenFonts()
+  broken.add(url)
+  try { window.localStorage.setItem(BROKEN_FONTS, JSON.stringify([...broken])) } catch { /* tried again next start */ }
+}
+/** The faces of a page this phone can draw. */
+const usable = (faces: readonly FontFaceEntry[]) => { const broken = brokenFonts(); return faces.filter((face) => !broken.has(face.url)) }
+
+/**
+ * Adds a page's fonts to the reading frame from the bytes kept in memory, each face once while the frame lives;
+ * settles when they are ready or have failed (the page then draws in a fallback font). The page's CSP does not apply
+ * to a face given as bytes.
  */
 export async function attachFonts(api: ReaderApi, id: string, frame: Document, faces: readonly FontFaceEntry[]): Promise<void> {
   const Face = frame.defaultView?.FontFace
   if (!Face) return
-  await Promise.all(faces.map(async (face) => {
+  await Promise.all(usable(faces).map((face) => frameFace(JSON.stringify([face.family, face.url, face.style, face.weight, face.unicodeRange, face.sizeAdjust]), async () => {
+    const bytes = await fontOf(api, id, face.url)
     try {
-      const font = new Face(face.family, await fontOf(api, id, face.url), { style: face.style, weight: face.weight, ...(face.unicodeRange ? { unicodeRange: face.unicodeRange } : {}), ...(face.sizeAdjust ? { sizeAdjust: face.sizeAdjust } : {}) })
+      const font = new Face(face.family, bytes, { style: face.style, weight: face.weight, ...(face.unicodeRange ? { unicodeRange: face.unicodeRange } : {}), ...(face.sizeAdjust ? { sizeAdjust: face.sizeAdjust } : {}) })
       frame.fonts.add(font)
       await font.load()
-    } catch {
-      // That face is drawn in a fallback font.
+    } catch (reason) {
+      // Read but refused: this WebView cannot draw it, now or later.
+      markBroken(face.url)
+      fontBytes.delete(face.url)
+      throw reason
     }
-  }))
+  })))
 }
 
 /** Pages drawn lately, by document, revision and look: opening one again, or one fetched ahead, shows at once. */
@@ -137,6 +160,18 @@ export async function renderDocumentPage(api: ReaderApi, target: PageTarget, set
   pages.set(key, page)
   while (pages.size > KEPT_PAGES) pages.delete(pages.keys().next().value!)
   // The fonts are read now, while the page is handed on, so the frame finds them ready.
-  for (const face of page.faces) void fontOf(api, target.id, face.url).catch(() => undefined)
+  for (const face of usable(page.faces)) void fontOf(api, target.id, face.url).catch(() => undefined)
   return page
+}
+
+/**
+ * Fetches a document's images ahead, so the phone keeps them with its copy; with a look, its page is also laid out
+ * and kept in memory and its fonts are put in the reading frame, so opening it shows it at once.
+ */
+export async function fetchAhead(api: ReaderApi, target: PageTarget, look: { settings: ReadingSettings; style: ReadingStyle } | null): Promise<void> {
+  if (look) {
+    const page = await renderDocumentPage(api, target, look.settings, look.style)
+    const frame = readingFrame().contentDocument
+    if (frame) await attachFonts(api, target.id, frame, page.faces)
+  } else if (target.document.kind === 'markdown') await documentImages(api, target, target.document.text ?? '')
 }

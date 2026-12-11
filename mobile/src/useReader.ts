@@ -34,8 +34,6 @@ export type Found = { key: string; query: string; results: SearchResults | null 
 const WATCH_RETRY_MS = 10_000
 /** How often the home screen looks for Macs again and retries the paired ones that were away. */
 const RETRY_MS = 8000
-/** Looking for a computer that is away takes many seconds; after this long its offline copy is shown meanwhile. */
-const COPY_AFTER_MS = 2500
 
 export const join = (path: string, name: string) => path ? `${path}/${name}` : name
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
@@ -185,15 +183,17 @@ export function useReader(api: ReaderApi) {
       setRecent(rememberRecent({ id: target.id, computer, root: target.root, path: target.path, at: Date.now() }))
     }
     let answered = false
-    let copyShown = false
-    const meanwhile = window.setTimeout(() => {
-      void api.offline(target.id, target.root.id, target.path).then((copy) => { if (copy && !answered) { copyShown = true; show(copy.document, copy.saved) } }, () => undefined)
-    }, COPY_AFTER_MS)
+    let copyShown: RemoteDocument | null = null
+    // The copy kept on the phone is shown at once, while the Mac is asked; its answer replaces it only if the file
+    // changed, so the page on show is not drawn again.
+    void api.offline(target.id, target.root.id, target.path).then((copy) => { if (copy && !answered) { copyShown = copy.document; show(copy.document, copy.saved) } }, () => undefined)
     try {
       const document = await api.request<RemoteDocument>(target.id, 'file', { root: target.root.id, path: target.path }, { computer, rootName: target.root.name })
       answered = true
       setReach((current) => ({ ...current, [target.id]: { state: 'online' } }))
-      show(document, null)
+      const shownCopy = copyShown as RemoteDocument | null
+      if (shownCopy && shownCopy.revision === document.revision) setOpened((current) => current?.key === key ? { ...current, saved: null } : current)
+      else show(document, null)
     } catch (reason) {
       answered = true
       if (isAway(reason)) setReach((current) => ({ ...current, [target.id]: { state: 'away', code: String(reason) } }))
@@ -201,7 +201,7 @@ export function useReader(api: ReaderApi) {
       const copy = isAway(reason) ? await api.offline(target.id, target.root.id, target.path).catch(() => null) : null
       if (copy) show(copy.document, copy.saved)
       else setError(String(reason))
-    } finally { window.clearTimeout(meanwhile) }
+    }
   }
 
   async function loadOffline() {

@@ -7,6 +7,7 @@ import type { ReaderApi } from './api'
 import { messageFor, t } from './messages'
 import { attachFonts, renderDocumentPage, type PageTarget } from './page'
 import type { ReadingPage } from '../../src/app/readingPage'
+import { putPage, showFrame } from './frame'
 import { readingPosition, savePosition } from './memory'
 
 /** A heading of the page or an entry of a PDF's outline, for the contents list; `passed` says the reader is past it. */
@@ -58,11 +59,11 @@ export default function Reading(props: Props) {
  * links within it.
  */
 function PageReading({ api, target, positionKey, settings, style, onHeadings, onProgress, onTap, onZoom }: Props) {
-  const [page, setPage] = useState<ReadingPage | null>(null)
-  // Hidden until its fonts are in, so it is not seen in a fallback font and then moving.
+  // The page is hidden until its fonts are in, so it is not seen in a fallback font and then moving.
   const [shown, setShown] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  const frame = useRef<HTMLIFrameElement>(null)
+  // The listeners of the page on show, dropped when another takes its place.
+  const listening = useRef<AbortController | null>(null)
   // Where the reader is, as a fraction of the page: kept when the page is drawn again in another style or size, and
   // remembered for the next time the file is opened.
   const position = useRef(0)
@@ -75,6 +76,11 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
   const saveTimer = useRef(0)
   const zoomed = useRef<(() => void) | null>(null)
   useEffect(() => () => window.clearTimeout(saveTimer.current), [])
+  // The shared frame is over this screen while it is open (blank until a page is in), and hidden after.
+  useEffect(() => {
+    showFrame({ hidden: false, visible: false })
+    return () => { listening.current?.abort(); showFrame({ hidden: true, visible: false }) }
+  }, [])
   // The back gesture closes the viewer first: opening it added an entry to the page's history.
   useEffect(() => {
     const onPop = () => { const close = zoomed.current; zoomed.current = null; if (close) { close(); onZoom?.(false) } }
@@ -86,31 +92,33 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
     let current = true
     setFailed(null)
     renderDocumentPage(api, target, settings, style).then((page) => {
-      if (!current) return
-      const scroller = frame.current?.contentDocument?.scrollingElement
-      if (scroller && scroller.scrollHeight > 0) position.current = scroller.scrollTop / scroller.scrollHeight
-      setShown(false)
-      setPage(page)
+      if (current) show(page)
     }, (reason: unknown) => { if (current) setFailed(reason instanceof Error ? reason.message : String(reason)) })
     return () => { current = false }
   }, [api, target, settings, style])
 
-  function loaded() {
-    const document = frame.current?.contentDocument
-    if (!document || !page) return
+  /** Puts the page in the frame, and shows it once its fonts are in. */
+  function show(page: ReadingPage) {
+    listening.current?.abort()
+    const controller = new AbortController()
+    listening.current = controller
+    setShown(false)
+    showFrame({ hidden: false, visible: false, background: page.paper })
+    const document = putPage(page.html, target.name)
     // On a phone the page is the screen: a short document's page still reaches the bottom, under the bars.
     const phone = document.createElement('style')
     phone.textContent = PHONE_CSS
     document.head.append(phone)
     void Promise.race([attachFonts(api, target.id, document, page.faces), new Promise((done) => window.setTimeout(done, FONT_WAIT_MS))]).then(() => {
-      if (frame.current?.contentDocument !== document) return
-      ready(document)
+      if (controller.signal.aborted) return
+      ready(document, controller.signal)
+      showFrame({ hidden: false, visible: true })
       setShown(true)
     })
   }
 
-  /** The page with its fonts: back to where the reader was, and listened to. */
-  function ready(document: Document) {
+  /** The page with its fonts: back to where the reader was, and listened to until another page takes its place. */
+  function ready(document: Document, signal: AbortSignal) {
     const scroller = document.scrollingElement
     if (!scroller) return
     scroller.scrollTop = position.current * scroller.scrollHeight
@@ -126,7 +134,7 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
       if (Math.abs(moved) >= SCROLL_SLACK) { onProgress?.({ fraction: fraction(), direction: Date.now() < settled ? null : moved > 0 ? 'down' : 'up' }); last = scroller.scrollTop }
       window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => savePosition(positionKey, Math.round(position.current * 10000) / 10000), POSITION_SAVE_MS)
-    }, { passive: true })
+    }, { passive: true, signal })
     const goTo = (element: Element) => { scroller.scrollTop += element.getBoundingClientRect().top - BAR_BOTTOM }
     onHeadings(Array.from(document.querySelectorAll<HTMLElement>('.mino-doc :is(h1, h2, h3, h4)')).flatMap((element) => {
       const text = element.textContent?.trim() ?? ''
@@ -152,7 +160,7 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
       if (zoomable && (zoomable.tagName !== 'TABLE' || zoomable.scrollWidth > (zoomable.parentElement?.clientWidth ?? 0) + 4)) { openViewer(document, zoomable); return }
       // A tap on the text (not the end of a selection) shows or hides the bars.
       if (!document.getSelection()?.toString()) onTap?.()
-    })
+    }, { signal })
   }
 
   /** Shows a copy of `element` over the page, inside the frame, to pinch and move; the back gesture closes it. */
@@ -226,7 +234,6 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
   if (failed) return <p className="hint reading-message" role="alert">{messageFor(failed)}</p>
   return <>
     {!shown && <p className="hint reading-message" role="status">{t('排版中…')}</p>}
-    {page !== null && <iframe ref={frame} className="reading-frame" style={shown ? undefined : { visibility: 'hidden' }} title={target.name} sandbox="allow-same-origin" srcDoc={page.html} onLoad={loaded} />}
   </>
 }
 

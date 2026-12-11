@@ -166,7 +166,9 @@ describe('Mino Reader reading page', () => {
 })
 
 describe('Mino Reader', () => {
-  const frameOf = (page: HTMLElement) => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
+  // The one reading frame (frame.ts), outside the app's own element; its page is written into it, not loaded.
+  const readingFrame = () => document.querySelector<HTMLIFrameElement>('iframe.reading-frame')
+  const shownPage = () => { const frame = readingFrame(); return frame && frame.style.display !== 'none' ? frame.contentDocument?.documentElement.outerHTML ?? null : null }
   const names = (page: HTMLElement) => [...page.querySelectorAll('.tree .name')].map((item) => item.textContent)
 
   it('finds a Mac nearby, connects with its password, then opens a shared folder as a tree and reads a file', async () => {
@@ -205,16 +207,16 @@ describe('Mino Reader', () => {
 
     await click(button(page, 'c.md'))
     // The page is the desktop's exported page: the image the Mac gave is inside it, the missing one is left out.
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
     expect(calls).toContain('image mac-1 root-1 笔记/c.md pic one.png 笔记/c.md')
-    expect(frameOf(page)!.getAttribute('srcdoc')).toContain('src="data:image/png;base64,')
-    expect(frameOf(page)!.getAttribute('srcdoc')).not.toContain('gone.png')
-    expect(frameOf(page)!.getAttribute('sandbox')).toBe('allow-same-origin')
+    expect(shownPage()).toContain('src="data:image/png;base64,')
+    expect(shownPage()).not.toContain('gone.png')
+    expect(readingFrame()!.getAttribute('sandbox')).toBe('allow-same-origin')
     expect(calls).toContain('file {"root":"root-1","path":"笔记/c.md"}')
 
     // The next file in the folder, from the bottom bar; back still goes to the tree, as it was left.
     await click(page.querySelector<HTMLElement>('.sibling.is-next')!)
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/d.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('笔记/d.md v1</h1>'), { timeout: 15000 })
     expect(page.querySelector<HTMLButtonElement>('.sibling.is-next')!.disabled).toBe(true)
 
     // The “阿” panel: night and wider lines are the phone's own choice, kept for the next start.
@@ -222,13 +224,13 @@ describe('Mino Reader', () => {
     await click(button(page, '夜间'))
     await click(button(page, '宽松'))
     expect(JSON.parse(window.localStorage.getItem('mino-reader-look')!)).toEqual({ theme: 'dark', editorLineHeight: 'relaxed' })
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('color-scheme:dark'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('color-scheme:dark'), { timeout: 15000 })
     await click(button(page, '恢复电脑上的设置'))
     expect(window.localStorage.getItem('mino-reader-look')).toBe('{}')
     // The back gesture closes the panel first and stays on the file.
     await goBack()
     expect(page.querySelector('.sheet')).toBeNull()
-    expect(frameOf(page)).not.toBeNull()
+    expect(shownPage()).toContain('笔记/d.md v1</h1>')
 
     await goBack()
     expect(names(page)).toEqual(['笔记', 'c.md', 'd.md', 'a.md', 'b.md'])
@@ -243,7 +245,7 @@ describe('Mino Reader', () => {
     expect(calls[0]).toBe('info {}')
     await click(button(page, 'Notes'))
     await click(button(page, 'a.md'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await goBack()
     expect(button(page, 'a.md书房的 Mac › Notes')).toBeTruthy()
@@ -251,7 +253,7 @@ describe('Mino Reader', () => {
     // The Mac is away: the copy read before is shown, with no banner (the reader knows).
     state.away = true
     await click(button(page, 'a.md书房的 Mac › Notes'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     expect(page.querySelector('.notice')).toBeNull()
 
     // Back again: the file is read from the Mac and watched; a change there offers a refresh.
@@ -262,7 +264,7 @@ describe('Mino Reader', () => {
     expect(page.querySelector('.notice')).toBeNull()
     await act(async () => { change() })
     await click(button(page, '文件已更新，点此刷新'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v2</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v2</h1>'), { timeout: 15000 })
     expect(page.querySelector('.notice')).toBeNull()
   })
 
@@ -277,7 +279,7 @@ describe('Mino Reader', () => {
     expect(calls).toContain('search {"root":"root-1","query":"一行"}')
     expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['b.md', 'c.md'])
     await click(button(page, 'c.md'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
     await goBack()
     expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['b.md', 'c.md'])
   })
@@ -290,29 +292,30 @@ describe('Mino Reader', () => {
     for (const name of ['a.md', 'b.md']) {
       if (name === 'b.md') await click(button(page, '加载更多'))
       await click(button(page, name))
-      await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain(`${name} v1</h1>`), { timeout: 15000 })
+      await vi.waitFor(() => expect(shownPage()).toContain(`${name} v1</h1>`), { timeout: 15000 })
       await goBack()
     }
     await click(button(page, '笔记'))
     await click(button(page, 'c.md'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('c.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('c.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await goBack()
 
     await click(page.querySelector<HTMLElement>('.home-bar .tool')!)
-    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(3))
-    expect(page.querySelector('.offline-summary')?.textContent).toContain('3 篇，共 6.0 KB')
+    // d.md was never opened: it was fetched ahead when its folder was opened in the tree.
+    await vi.waitFor(() => expect([...page.querySelectorAll('.offline-list strong')].map((item) => item.textContent)).toEqual(['c.md', 'd.md', 'b.md', 'a.md']))
+    expect(page.querySelector('.offline-summary')?.textContent).toContain('4 篇，共 8.0 KB')
     expect(page.querySelector('.offline-list small')?.textContent).toBe('书房的 Mac › Notes › 笔记')
 
     // One, with the bin beside it, after saying yes.
     await click(page.querySelector<HTMLElement>('.offline-list .tool')!)
     expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除“c.md”的离线副本？')
     await click(button(page, '取消'))
-    expect(page.querySelectorAll('.offline-list li')).toHaveLength(3)
+    expect(page.querySelectorAll('.offline-list li')).toHaveLength(4)
     await click(page.querySelector<HTMLElement>('.offline-list .tool')!)
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
     expect(calls.at(-1)).toBe('delete 笔记/c.md')
-    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(2))
+    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(3))
 
     // Several, chosen one by one.
     await click(button(page, '选择'))
@@ -320,10 +323,10 @@ describe('Mino Reader', () => {
     await click(button(page, 'a.md'))
     expect(button(page, '删除所选（1）').disabled).toBe(false)
     await click(button(page, '全选'))
-    await click(button(page, '删除所选（2）'))
-    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除这 2 篇离线文档？')
+    await click(button(page, '删除所选（3）'))
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除这 3 篇离线文档？')
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
-    expect(calls.at(-1)).toBe('delete b.md,a.md')
+    expect(calls.at(-1)).toBe('delete 笔记/d.md,b.md,a.md')
     await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
   })
 
@@ -333,14 +336,14 @@ describe('Mino Reader', () => {
     await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
     await click(button(page, 'Notes'))
     await click(button(page, 'a.md'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await goBack()
     await click(page.querySelector<HTMLElement>('.home-bar .tool')!)
     await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(1))
     state.away = true
     await click(button(page, 'a.md'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await click(button(page, '全部删除'))
     expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档？')
@@ -376,10 +379,10 @@ describe('Mino Reader', () => {
     expect([...page.querySelectorAll('.open-files strong')].map((item) => item.textContent)).toEqual(['c.md', 'a.md'])
     expect(page.querySelector('.open-files small')?.textContent).toBe('Notes › 笔记')
     await click(button(page, 'c.mdNotes › 笔记'))
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
     expect(page.querySelector<HTMLButtonElement>('.sibling')!.disabled).toBe(true)
     await click(page.querySelector<HTMLElement>('.sibling.is-next')!)
-    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     expect(page.textContent).toContain('在 Mino 里打开着的文档')
   })
