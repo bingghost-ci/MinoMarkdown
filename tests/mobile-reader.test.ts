@@ -248,15 +248,16 @@ describe('Mino Reader', () => {
     await goBack()
     expect(button(page, 'a.md书房的 Mac › Notes')).toBeTruthy()
 
-    // The Mac is away: the copy read before is shown, marked as such, and nothing is watched.
+    // The Mac is away: the copy read before is shown, with no banner (the reader knows).
     state.away = true
     await click(button(page, 'a.md书房的 Mac › Notes'))
     await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
-    expect(page.querySelector('.notice')?.textContent).toContain('离线副本，可能不是最新')
+    expect(page.querySelector('.notice')).toBeNull()
 
     // Back again: the file is read from the Mac and watched; a change there offers a refresh.
     state.away = false
-    await click(button(page, '重新连接'))
+    await goBack()
+    await click(button(page, 'a.md书房的 Mac › Notes'))
     await vi.waitFor(() => expect(calls).toContain('watch {"files":[{"root":"root-1","path":"a.md","revision":"r1"}]}'))
     expect(page.querySelector('.notice')).toBeNull()
     await act(async () => { change() })
@@ -340,7 +341,6 @@ describe('Mino Reader', () => {
     state.away = true
     await click(button(page, 'a.md'))
     await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
-    expect(page.querySelector('.notice')?.textContent).toContain('离线副本')
     await goBack()
     await click(button(page, '全部删除'))
     expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档？')
@@ -368,9 +368,11 @@ describe('Mino Reader', () => {
   })
 
   it('lists the documents open in Mino on the home screen, and reads them one after another', async () => {
-    const { api } = fakeApi({ paired: true, openFiles: [{ root: 'root-1', path: '笔记/c.md' }, { root: 'root-1', path: 'a.md' }, { root: 'gone', path: 'x.md' }] })
+    const { api, calls } = fakeApi({ paired: true, openFiles: [{ root: 'root-1', path: '笔记/c.md' }, { root: 'root-1', path: 'a.md' }, { root: 'gone', path: 'x.md' }] })
     const page = await show(api)
     await vi.waitFor(() => expect(page.textContent).toContain('在 Mino 里打开着的文档'))
+    // They are fetched ahead, with no tap, so they open at once and stay readable when the Mac is away.
+    await vi.waitFor(() => expect(calls).toEqual(expect.arrayContaining(['file {"root":"root-1","path":"笔记/c.md"}', 'file {"root":"root-1","path":"a.md"}'])), { timeout: 15000 })
     expect([...page.querySelectorAll('.open-files strong')].map((item) => item.textContent)).toEqual(['c.md', 'a.md'])
     expect(page.querySelector('.open-files small')?.textContent).toBe('Notes › 笔记')
     await click(button(page, 'c.mdNotes › 笔记'))

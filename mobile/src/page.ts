@@ -2,6 +2,7 @@ import { htmlImageFilesInAsync, imageUrlsInAsync, renderCodePreviewAsync, render
 import { localAssetPath } from '../../src/core/markdown/htmlFragments'
 import { delimiterOf } from '../../src/features/document/kinds'
 import type { ResolvedImage } from '../../src/features/export/renderHtml'
+import type { FontFace as FontFaceEntry } from '../../src/features/reading/fontFaces'
 import { dominantScript } from '../../src/features/reading/script'
 import type { ReadingStyle } from '../../src/features/reading/styles'
 import { renderReadingPage, type ReadingPage } from '../../src/app/readingPage'
@@ -53,6 +54,51 @@ async function documentImages(api: ReaderApi, target: PageTarget, markdown: stri
   return images
 }
 
+/**
+ * The fonts' bytes, read once (from the app, its cache or the Mac) and kept while the app runs: a whole Chinese face
+ * is 15 MB, and pages are drawn again with every document and every change of style.
+ */
+const fontBytes = new Map<string, Promise<ArrayBuffer>>()
+function fontOf(api: ReaderApi, id: string, url: string): Promise<ArrayBuffer> {
+  let bytes = fontBytes.get(url)
+  if (!bytes) {
+    bytes = api.asset(id, url).then((read) => read.buffer.slice(read.byteOffset, read.byteOffset + read.byteLength) as ArrayBuffer)
+    bytes.catch(() => fontBytes.delete(url))
+    fontBytes.set(url, bytes)
+  }
+  return bytes
+}
+
+/**
+ * Adds a page's fonts to its frame from the bytes kept in memory; settles when they are ready or have failed (the
+ * page then draws in a fallback font). The frame's CSP does not apply to a face given as bytes.
+ */
+export async function attachFonts(api: ReaderApi, id: string, frame: Document, faces: readonly FontFaceEntry[]): Promise<void> {
+  const Face = frame.defaultView?.FontFace
+  if (!Face) return
+  await Promise.all(faces.map(async (face) => {
+    try {
+      const font = new Face(face.family, await fontOf(api, id, face.url), { style: face.style, weight: face.weight, ...(face.unicodeRange ? { unicodeRange: face.unicodeRange } : {}), ...(face.sizeAdjust ? { sizeAdjust: face.sizeAdjust } : {}) })
+      frame.fonts.add(font)
+      await font.load()
+    } catch {
+      // That face is drawn in a fallback font.
+    }
+  }))
+}
+
+/** Pages drawn lately, by document, revision and look: opening one again, or one fetched ahead, shows at once. */
+const pages = new Map<string, ReadingPage>()
+const KEPT_PAGES = 16
+export function pageKey(target: PageTarget, settings: ReadingSettings, style: ReadingStyle): string {
+  return JSON.stringify([target.id, target.root, target.path, target.document.revision, style.id, settings])
+}
+export function keptPage(key: string): ReadingPage | undefined {
+  const page = pages.get(key)
+  if (page) { pages.delete(key); pages.set(key, page) }
+  return page
+}
+
 const loadedFaces = new Set<string>()
 /**
  * Mermaid measures labels in this page before the diagram goes into the document's frame, so the diagrams' font
@@ -63,7 +109,7 @@ async function loadDiagramFonts(api: ReaderApi, id: string, sources: readonly st
   await Promise.all(facesForText(sources.join('\n'), familiesIn(fontFamily), bundledFaces, false).map(async (face) => {
     if (loadedFaces.has(face.url)) return
     try {
-      const font = new FontFace(face.family, new Uint8Array(await api.asset(id, face.url)), { style: face.style, weight: face.weight, ...(face.unicodeRange ? { unicodeRange: face.unicodeRange } : {}) })
+      const font = new FontFace(face.family, await fontOf(api, id, face.url), { style: face.style, weight: face.weight, ...(face.unicodeRange ? { unicodeRange: face.unicodeRange } : {}) })
       document.fonts.add(await font.load())
       loadedFaces.add(face.url)
     } catch {
@@ -74,14 +120,23 @@ async function loadDiagramFonts(api: ReaderApi, id: string, sources: readonly st
 
 /** The whole page of a Markdown, text or source file in the reading settings: the desktop's export page (T145). */
 export async function renderDocumentPage(api: ReaderApi, target: PageTarget, settings: ReadingSettings, style: ReadingStyle): Promise<ReadingPage> {
+  const key = pageKey(target, settings, style)
+  const kept = keptPage(key)
+  if (kept) return kept
   const { document } = target
   const source = document.text ?? ''
   const bodyHtml = document.kind === 'text' ? await renderTextPreviewAsync(source) : document.kind === 'code' ? await renderCodePreviewAsync(source, target.name, delimiterOf(target.name)) : undefined
-  return renderReadingPage({
+  const page = await renderReadingPage({
     source, bodyHtml, title: target.name, images: document.kind === 'markdown' ? await documentImages(api, target, source) : new Map(),
     // A page that is shown and never saved: Print's font budget, so a whole Kai face (7 MB) still fits.
     settings, style, script: dominantScript(source), mode: 'print', skipMissingImages: true,
     readAsset: (path) => api.asset(target.id, path),
     beforeDiagrams: (sources, fontFamily) => loadDiagramFonts(api, target.id, sources, fontFamily),
+    attachFonts: true,
   })
+  pages.set(key, page)
+  while (pages.size > KEPT_PAGES) pages.delete(pages.keys().next().value!)
+  // The fonts are read now, while the page is handed on, so the frame finds them ready.
+  for (const face of page.faces) void fontOf(api, target.id, face.url).catch(() => undefined)
+  return page
 }

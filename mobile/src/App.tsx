@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, ListTree, RefreshCw, Search, WifiOff, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, ListTree, RefreshCw, Search, X } from 'lucide-react'
 import { activeStyle } from '../../src/app/readingSettings'
 import { styleVariables } from '../../src/features/reading/css'
 import { isTauri } from '@tauri-apps/api/core'
@@ -10,7 +10,8 @@ import { join, nameOf, useReader, type Reader, type Screen } from './useReader'
 import { readingSettingsFor, usePhoneLook } from './look'
 import { Appearance } from './Appearance'
 import { Home } from './Home'
-import { OfflineView, savedAt } from './Offline'
+import { OfflineView } from './Offline'
+import { usePrefetch } from './prefetch'
 import type { Heading, Progress } from './Reading'
 
 // The renderers (Markdown, code, PDF, diagrams) load with the first file opened.
@@ -27,6 +28,7 @@ export function App() {
 export function ReaderApp({ api }: { api: ReaderApi }) {
   const reader = useReader(api)
   const phoneLook = usePhoneLook()
+  usePrefetch(api, reader, phoneLook)
   const { screen } = reader
   return <main className={screen.kind === 'file' ? 'screen is-reading' : 'screen'}>
     {reader.error && <div className="error" role="alert"><p>{messageFor(reader.error)}</p>
@@ -150,7 +152,6 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
         <button type="button" className="tool" aria-label={t('目录')} disabled={headings.length === 0} onClick={() => setPanel('contents')}><ListTree aria-hidden="true" /></button>
         <button type="button" className="tool look" aria-label={t('阅读设置')} onClick={() => setPanel('look')}>{t('阿')}</button>
       </Header>
-      {opened?.saved != null && <div className="notice" role="status"><WifiOff aria-hidden="true" /><span>{t('离线副本，可能不是最新')}<small>{t('保存于 ')}{savedAt(opened.saved)}</small></span><button type="button" onClick={reader.retry}>{t('重新连接')}</button></div>}
       {opened?.changed && <button type="button" className="notice is-action" onClick={reader.retry}><RefreshCw aria-hidden="true" /><span>{t('文件已更新，点此刷新')}</span></button>}
     </div>
     {!target ? <p className="hint reading-message" role="status">{t('读取中…')}</p>

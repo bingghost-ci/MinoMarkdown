@@ -25,12 +25,19 @@ export type ExportStyleInput = {
   faces?: readonly FontFace[]
   /** The font of the diagram look and the diagrams' sources: their labels are drawn in it, whatever the document's font is (T115). */
   diagrams?: { fontFamily: string; text: string }
+  /**
+   * Leave the fonts out of the stylesheet and only name them in `faces`: Mino Reader adds them to its frame from
+   * bytes it keeps in memory, so a whole Chinese face is not turned into a data URI for every page it shows.
+   */
+  attachFonts?: boolean
 }
 
 export type ExportStyle = {
   stylesheet: string; fontsEmbedded: boolean; fontFallback: boolean; fontBytes: number; diagramStyleId: string
   /** The page color (`#rrggbb`) an exported PDF is painted on. */
   paper: string
+  /** With `attachFonts`, the faces the page uses, for the caller to add; otherwise empty. */
+  faces: FontFace[]
 }
 
 /**
@@ -54,7 +61,7 @@ export async function buildExportStyle(input: ExportStyleInput): Promise<ExportS
   let fontFaces = ''
   let fontBytes = 0
   let fallback = false
-  if (faces.length > 0) {
+  if (faces.length > 0 && !input.attachFonts) {
     try {
       const sources = new Map<FontFace, string>()
       for (const face of faces) {
@@ -87,5 +94,6 @@ export async function buildExportStyle(input: ExportStyleInput): Promise<ExportS
     fontBytes,
     diagramStyleId: printsWhite && drawn.dark ? 'white' : drawn.id,
     paper: drawn.paper,
+    faces: input.attachFonts ? faces : [],
   }
 }

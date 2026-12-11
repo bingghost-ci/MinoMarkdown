@@ -39,3 +39,9 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# The debug APK (built when no signing key is set) is what gets installed on test phones: its dependencies are
+# optimized, so TLS, the Keystore sealing and the cache read at the speed a reader feels; the app's own code stays
+# quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

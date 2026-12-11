@@ -5,7 +5,8 @@ import type { ReadingStyle } from '../../src/features/reading/styles'
 import type { ReadingSettings } from '../../src/app/readingSettings'
 import type { ReaderApi } from './api'
 import { messageFor, t } from './messages'
-import { renderDocumentPage, type PageTarget } from './page'
+import { attachFonts, renderDocumentPage, type PageTarget } from './page'
+import type { ReadingPage } from '../../src/app/readingPage'
 import { readingPosition, savePosition } from './memory'
 
 /** A heading of the page or an entry of a PDF's outline, for the contents list; `passed` says the reader is past it. */
@@ -26,6 +27,8 @@ const POSITION_SAVE_MS = 600
 const SCROLL_SLACK = 12
 /** How long after the page loads its own movement is not taken for the reader's. */
 const SETTLE_MS = 1000
+/** The longest a page waits for its fonts before it is shown in a fallback. */
+const FONT_WAIT_MS = 2500
 /** How far down the top bar reaches over the page: a heading is passed once it reaches the bar's lower edge. */
 const BAR_BOTTOM = 72
 
@@ -55,7 +58,9 @@ export default function Reading(props: Props) {
  * links within it.
  */
 function PageReading({ api, target, positionKey, settings, style, onHeadings, onProgress, onTap, onZoom }: Props) {
-  const [html, setHtml] = useState<string | null>(null)
+  const [page, setPage] = useState<ReadingPage | null>(null)
+  // Hidden until its fonts are in, so it is not seen in a fallback font and then moving.
+  const [shown, setShown] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   // Where the reader is, as a fraction of the page: kept when the page is drawn again in another style or size, and
@@ -84,18 +89,28 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
       if (!current) return
       const scroller = frame.current?.contentDocument?.scrollingElement
       if (scroller && scroller.scrollHeight > 0) position.current = scroller.scrollTop / scroller.scrollHeight
-      setHtml(page.html)
+      setShown(false)
+      setPage(page)
     }, (reason: unknown) => { if (current) setFailed(reason instanceof Error ? reason.message : String(reason)) })
     return () => { current = false }
   }, [api, target, settings, style])
 
   function loaded() {
     const document = frame.current?.contentDocument
-    if (!document) return
+    if (!document || !page) return
     // On a phone the page is the screen: a short document's page still reaches the bottom, under the bars.
     const phone = document.createElement('style')
     phone.textContent = PHONE_CSS
     document.head.append(phone)
+    void Promise.race([attachFonts(api, target.id, document, page.faces), new Promise((done) => window.setTimeout(done, FONT_WAIT_MS))]).then(() => {
+      if (frame.current?.contentDocument !== document) return
+      ready(document)
+      setShown(true)
+    })
+  }
+
+  /** The page with its fonts: back to where the reader was, and listened to. */
+  function ready(document: Document) {
     const scroller = document.scrollingElement
     if (!scroller) return
     scroller.scrollTop = position.current * scroller.scrollHeight
@@ -210,8 +225,8 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
 
   if (failed) return <p className="hint reading-message" role="alert">{messageFor(failed)}</p>
   return <>
-    {html === null && <p className="hint reading-message" role="status">{t('排版中…')}</p>}
-    {html !== null && <iframe ref={frame} className="reading-frame" title={target.name} sandbox="allow-same-origin" srcDoc={html} onLoad={loaded} />}
+    {!shown && <p className="hint reading-message" role="status">{t('排版中…')}</p>}
+    {page !== null && <iframe ref={frame} className="reading-frame" style={shown ? undefined : { visibility: 'hidden' }} title={target.name} sandbox="allow-same-origin" srcDoc={page.html} onLoad={loaded} />}
   </>
 }
 
