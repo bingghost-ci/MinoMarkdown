@@ -218,6 +218,14 @@ pub(crate) fn removing(store: &DocumentStore, path: &Path, label: &str, change: 
     forget_grants(store, path)
 }
 
+/// Removes `path` with `change` for a phone (T148), open in a window or not, while no save runs. The grants stay:
+/// each window closes its tab when told (`remote-trashed`), which ends the tab's grant, or keeps it when it holds
+/// unsaved edits, which the Trash would not have.
+pub(crate) fn removing_for_phone(change: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let _paths = PATHS.write().map_err(|_| "IO_ERROR")?;
+    change()
+}
+
 /// Ends the grants of `path` and, when it is a folder, of every file inside it.
 pub(crate) fn forget_grants(store: &DocumentStore, path: &Path) -> Result<(), String> {
     store.0.lock().map_err(|_| "IO_ERROR")?.retain(|_, grant| !grant.path.starts_with(path));

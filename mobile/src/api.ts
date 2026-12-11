@@ -14,7 +14,8 @@ export type Entry = { name: string; directory: boolean; modified?: number }
 export type ListPage = { entries: Entry[]; nextOffset: number | null }
 /** `openFiles`: the documents open in Mino's windows that lie in one of `roots` (T148). */
 export type OpenFile = { root: string; path: string }
-export type Info = { name: string; protocol: number; computerId: string; reading: Record<string, unknown>; roots: Root[]; openFiles?: OpenFile[] }
+/** `canDelete`: the Mac lets this phone move a file or folder of `roots` to its Trash (`trash`, T148). */
+export type Info = { name: string; protocol: number; computerId: string; reading: Record<string, unknown>; roots: Root[]; openFiles?: OpenFile[]; canDelete?: boolean }
 export type RemoteDocument = { kind: 'markdown' | 'text' | 'code' | 'pdf'; size: number; revision: string; text?: string; encoding?: string }
 export type SearchHit = { path: string; name: string; line: number; snippet: string; occurrence: number }
 export type SearchResults = { hits: SearchHit[]; truncated: boolean; skipped: number }
@@ -34,7 +35,7 @@ export type ReaderApi = {
   pair(address: string, password: string): Promise<ComputerView>
   forget(id: string): Promise<void>
   setAddress(id: string, address: string): Promise<ComputerView>
-  request<T>(id: string, operation: 'info' | 'list' | 'file' | 'search' | 'watch', body: Record<string, unknown>, label?: Label): Promise<T>
+  request<T>(id: string, operation: 'info' | 'list' | 'file' | 'search' | 'watch' | 'trash', body: Record<string, unknown>, label?: Label): Promise<T>
   /** The bytes of an image `owner` shows: `reference` is the decoded address written in it, read against `document` (T145). */
   image(id: string, root: string, document: string, reference: string, owner: string): Promise<Uint8Array>
   /** A piece of a PDF, at the revision the page read. */

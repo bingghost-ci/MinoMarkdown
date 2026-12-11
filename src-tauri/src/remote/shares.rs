@@ -53,12 +53,15 @@ pub struct RemoteRecord {
     /// Whether the folders open in Mino's windows are shared as well (T148). On unless the user turns it off.
     #[serde(default = "yes")]
     pub share_open: bool,
+    /// Whether a paired phone may move a file or folder it reads to the Trash (T148). On unless the user turns it off.
+    #[serde(default = "yes")]
+    pub allow_delete: bool,
 }
 
 fn yes() -> bool { true }
 
 impl Default for RemoteRecord {
-    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new(), devices: Vec::new(), computer_id: super::random_hex(12), port: None, certificate: None, enabled: false, keep_awake: false, password: None, share_open: true } }
+    fn default() -> Self { Self { version: RECORD_VERSION, shares: Vec::new(), devices: Vec::new(), computer_id: super::random_hex(12), port: None, certificate: None, enabled: false, keep_awake: false, password: None, share_open: true, allow_delete: true } }
 }
 
 impl RemoteRecord {

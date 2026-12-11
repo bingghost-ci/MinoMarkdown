@@ -75,6 +75,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         assets: Box::new(dist_asset),
         seen: Box::new(|_| {}),
         paired: Box::new(|| println!("a phone paired")),
+        trash: Box::new(crate::workspace::move_to_trash),
     };
     let remote = Arc::new(Remote::new(record_path, record, network::computer_name(), hooks));
     let mut addresses = network::local_addresses();

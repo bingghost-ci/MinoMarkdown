@@ -1,5 +1,5 @@
 //! What the phone may read inside a shared folder (T140): folder listings, documents, pieces of a PDF, images, the
-//! app's own fonts and textures, and search. Nothing here writes.
+//! app's own fonts and textures, and search. Nothing here writes; `entry` only finds what the phone may delete.
 //!
 //! The phone names a file by a path inside the shared folder. `mino_remote_protocol::split_relative` lets only plain
 //! names through, and here every folder on the way is opened from the shared folder's handle without following a
@@ -65,6 +65,22 @@ pub fn list(root: &Path, path: &str, offset: usize) -> Result<ListPage, String> 
     let entries: Vec<Entry> = children.into_iter().skip(offset).take(PAGE_SIZE).collect();
     let next_offset = (offset + entries.len() < total).then_some(offset + entries.len());
     Ok(ListPage { entries, next_offset })
+}
+
+/// The full path of a file or folder the phone lists, for moving it to the Trash (T148): never the shared folder
+/// itself, and only what `list` shows (a folder, or a file the app opens), reached without following a link.
+pub fn entry(root: &Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let parts = parts(path)?;
+    let (name, folders) = parts.split_last().ok_or(codes::OUT_OF_SCOPE)?;
+    let folder = open_folder(root, folders)?;
+    let stat = stat_at(&folder, &entry_c_name(OsStr::new(name))?)?.ok_or(codes::NOT_FOUND)?;
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFDIR => {}
+        libc::S_IFREG if crate::workspace::is_document(Path::new(name)) => {}
+        _ => return Err(codes::OUT_OF_SCOPE.into()),
+    }
+    let base = std::fs::canonicalize(root).map_err(|_| codes::NOT_FOUND)?;
+    Ok(parts.iter().fold(base, |path, part| path.join(part)))
 }
 
 /// What stands for a PDF's identity between requests: its device, inode, size and modification time. A file

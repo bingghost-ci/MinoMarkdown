@@ -11,7 +11,7 @@ import type { Language } from '../src/app/i18n'
 /** Stands in for `remote/service.rs`: the same commands, the same state, and `remote-changed` on demand. */
 function fakeService() {
   const view: RemoteView = {
-    enabled: false, keepAwake: false, awakeHeld: false, passwordSet: false, shareOpen: false, computerName: '书房的 Mac',
+    enabled: false, keepAwake: false, awakeHeld: false, passwordSet: false, shareOpen: false, allowDelete: true, computerName: '书房的 Mac',
     status: { running: false, port: 0, addresses: [], fingerprint: '' },
     folders: [], openFolders: [{ id: 'f'.repeat(24), name: 'Notes', path: '/Users/someone/Notes' }], devices: [{ id: 'phone-0000000000000001', name: 'Pixel 6', pairedAt: 1_765_000_000, lastSeen: 0 }],
   }
@@ -41,6 +41,7 @@ function fakeService() {
         view.enabled = true
       }
       if (command === 'remote_set_share_open') view.shareOpen = args!.shareOpen as boolean
+      if (command === 'remote_set_allow_delete') view.allowDelete = args!.allowDelete as boolean
       sync()
       return structuredClone(view) as T
     },
@@ -126,6 +127,12 @@ describe('phone viewing settings', () => {
     expect(page.textContent).not.toContain('正在阻止空闲睡眠')
     await click(toggles(page)[0])
     expect(page.textContent).toContain('正在阻止空闲睡眠')
+
+    // Phones may delete until the user turns it off.
+    expect(toggles(page)[3].checked).toBe(true)
+    await click(toggles(page)[3])
+    expect(service.calls).toContain('remote_set_allow_delete')
+    expect(service.view.allowDelete).toBe(false)
   })
 
   it('reads the state again when the Mac says it changed, and names errors in the page language', async () => {

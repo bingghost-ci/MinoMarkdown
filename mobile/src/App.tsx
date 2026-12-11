@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, ListTree, RefreshCw, Search, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, ListTree, RefreshCw, Search, Trash, X } from 'lucide-react'
 import { activeStyle } from '../../src/app/readingSettings'
 import { styleVariables } from '../../src/features/reading/css'
 import { isTauri } from '@tauri-apps/api/core'
@@ -83,28 +83,51 @@ function SearchResultsView({ reader }: { reader: Reader }) {
  * file opens for reading, and coming back finds the tree as it was left.
  */
 function TreeView({ reader }: { reader: Reader }) {
-  const { tree } = reader
+  const { tree, screen } = reader
+  // A long press on a file or folder offers to delete it on the computer, when the computer allows it (T148).
+  const [asking, setAsking] = useState<{ path: string; directory: boolean } | null>(null)
   const top = tree?.branches['']
+  if (screen.kind !== 'folder') return null
   if (!top || (top.loading && top.entries.length === 0)) return <p className="hint" role="status">{t('读取中…')}</p>
-  if (top.entries.length === 0) return <p className="hint">{t('空文件夹')}</p>
-  return <ul className="tree" role="tree">{branchItems(reader, '', 0)}</ul>
+  if (top.entries.length === 0 && top.nextOffset == null) return <p className="hint">{t('空文件夹')}</p>
+  const deletable = reader.canDelete(screen.id)
+  return <>
+    <ul className="tree" role="tree">{branchItems(reader, '', 0, deletable ? (path, directory) => setAsking({ path, directory }) : null)}</ul>
+    {deletable && <p className="hint tree-hint">{t('长按文件或文件夹，可以在电脑上删除。')}</p>}
+    {asking && <TrashSheet name={nameOf(asking.path)} directory={asking.directory} onCancel={() => setAsking(null)} onConfirm={() => void reader.trash(screen.id, screen.root, asking.path).then(() => setAsking(null))} />}
+  </>
 }
 
-function branchItems(reader: Reader, path: string, depth: number): ReactNode {
+/** Asks before a file or folder goes to the computer's Trash. */
+function TrashSheet({ name, directory, onCancel, onConfirm }: { name: string; directory: boolean; onCancel: () => void; onConfirm: () => void }) {
+  return <div className="sheet-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onCancel() }}>
+    <section className="sheet confirm" role="alertdialog" aria-label={t('在电脑上删除')}>
+      <p>{(directory ? t('把文件夹“{name}”和其中的全部文件移到电脑的废纸篓？') : t('把“{name}”移到电脑的废纸篓？')).replace('{name}', name)}</p>
+      <p className="hint">{t('电脑上和手机上的都会删除，可以在电脑的废纸篓里找回。')}</p>
+      <div className="row"><button type="button" onClick={onCancel}>{t('取消')}</button><button type="button" className="danger-fill" onClick={onConfirm}>{t('删除')}</button></div>
+    </section>
+  </div>
+}
+
+type AskTrash = ((path: string, directory: boolean) => void) | null
+
+function branchItems(reader: Reader, path: string, depth: number, askTrash: AskTrash): ReactNode {
   const branch = reader.tree?.branches[path]
   if (!branch) return null
   const indent = { '--depth': depth } as CSSProperties
   return <>
     {branch.entries.map((entry) => {
       const child = join(path, entry.name)
-      if (!entry.directory) return <li key={entry.name} role="treeitem" style={indent}><button type="button" onClick={() => reader.openFile(child)}><span className="twisty" /><FileText aria-hidden="true" /><span className="name">{entry.name}</span></button></li>
+      // Android's WebView sends `contextmenu` for a long press.
+      const onContextMenu = askTrash ? (event: { preventDefault: () => void }) => { event.preventDefault(); askTrash(child, entry.directory) } : undefined
+      if (!entry.directory) return <li key={entry.name} role="treeitem" style={indent}><button type="button" onClick={() => reader.openFile(child)} onContextMenu={onContextMenu}><span className="twisty" /><FileText aria-hidden="true" /><span className="name">{entry.name}</span></button></li>
       const open = reader.tree?.expanded.includes(child) ?? false
       const loading = open && reader.tree?.branches[child]?.loading && !reader.tree.branches[child].entries.length
       return <li key={entry.name} role="treeitem" aria-expanded={open} style={indent}>
-        <button type="button" onClick={() => reader.toggle(child)}><span className="twisty">{open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</span>{open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}<span className="name">{entry.name}</span></button>
+        <button type="button" onClick={() => reader.toggle(child)} onContextMenu={onContextMenu}><span className="twisty">{open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</span>{open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />}<span className="name">{entry.name}</span></button>
         {open && <ul role="group">{loading ? <li className="tree-note" style={{ '--depth': depth + 1 } as CSSProperties}>{t('读取中…')}</li>
           : reader.tree?.branches[child]?.entries.length === 0 ? <li className="tree-note" style={{ '--depth': depth + 1 } as CSSProperties}>{t('空文件夹')}</li>
-          : branchItems(reader, child, depth + 1)}</ul>}
+          : branchItems(reader, child, depth + 1, askTrash)}</ul>}
       </li>
     })}
     {branch.nextOffset != null && <li className="tree-note" style={indent}><button type="button" className="more" disabled={branch.loading} onClick={() => reader.loadMore(path)}>{t('加载更多')}</button></li>}
@@ -123,6 +146,7 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
   const [chrome, setChrome] = useState(true)
   const [zooming, setZooming] = useState(false)
   const [progress, setProgress] = useState<Progress | null>(null)
+  const [trashing, setTrashing] = useState(false)
   const reading = reader.infos[screen.id]?.reading
   const settings = useMemo(() => readingSettingsFor(reading ?? {}, phoneLook.look), [reading, phoneLook.look])
   const style = activeStyle(settings, phoneLook.systemDark)
@@ -152,6 +176,7 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
       <Header reader={reader} title={nameOf(screen.path)}>
         <button type="button" className="tool" aria-label={t('目录')} disabled={headings.length === 0} onClick={() => setPanel('contents')}><ListTree aria-hidden="true" /></button>
         <button type="button" className="tool look" aria-label={t('阅读设置')} onClick={() => setPanel('look')}>{t('阿')}</button>
+        {reader.canDelete(screen.id) && <button type="button" className="tool" aria-label={t('在电脑上删除')} onClick={() => setTrashing(true)}><Trash aria-hidden="true" /></button>}
       </Header>
       {opened?.changed && <button type="button" className="notice is-action" onClick={reader.retry}><RefreshCw aria-hidden="true" /><span>{t('文件已更新，点此刷新')}</span></button>}
     </div>
@@ -165,6 +190,7 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
     {!pdf && progress && <div className="progress-line" style={{ '--progress': progress.fraction } as CSSProperties} aria-hidden="true" />}
     {panel === 'look' && <Appearance settings={settings} style={style} systemDark={phoneLook.systemDark} changed={Object.keys(phoneLook.look).length > 0} onChange={phoneLook.change} onClose={closePanel} />}
     {panel === 'contents' && <Contents headings={headings} onClose={closePanel} />}
+    {trashing && <TrashSheet name={nameOf(screen.path)} directory={false} onCancel={() => setTrashing(false)} onConfirm={() => void reader.trash(screen.id, screen.root, screen.path).then((done) => { setTrashing(false); if (done) reader.back() })} />}
   </div>
 }
 

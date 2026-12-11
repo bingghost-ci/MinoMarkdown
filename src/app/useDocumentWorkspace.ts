@@ -772,6 +772,21 @@ export function useDocumentWorkspace() {
     void invoke<string>('remote_indicator').then(setRemoteState, () => undefined)
     return untilCleanup(listen<string>('remote-state', (event) => setRemoteState(event.payload)))
   }, [desktop])
+  // A phone moved files to the Trash (T148): the sidebar forgets them and their tabs close. A tab with unsaved edits
+  // stays, since the Trash has only what was saved; the disk poll then says the file is gone.
+  const trashedRef = useRef<(gone: { documents: string[]; entries: string[] }) => Promise<void>>(async () => undefined)
+  trashedRef.current = async ({ documents, entries }) => {
+    setTree((old) => Object.fromEntries(Object.entries(old).map(([dir, state]) => [dir, { ...state, entries: state.entries.filter((entry) => !entries.includes(entry.token)) }])))
+    while (busyRef.current) await new Promise((resolve) => window.setTimeout(resolve, 100))
+    for (const { key, session } of [...tabsRef.current]) {
+      const note = tabDocument(key)
+      if (note?.token && documents.includes(note.token) && !isDirty(key === activeTabKeyRef.current ? sessionRef.current : session)) await closeTrashed(key, note)
+    }
+  }
+  useEffect(() => {
+    if (!desktop) return
+    return untilCleanup(listen<{ documents: string[]; entries: string[] }>('remote-trashed', (event) => void trashedRef.current(event.payload)))
+  }, [desktop])
 
   /** Takes a tab out of the bar and shows its neighbour, or an empty document when it was the last. */
   function removeTab(key: string, index: number) {
@@ -2372,7 +2387,12 @@ export function useDocumentWorkspace() {
     if (!window.confirm(question)) return
     try { await invoke('trash_document', { token: note.token }) }
     catch (error) { setStatus(errorText(error)); return }
-    if (active) updateSession(discardChanges(sessionRef.current))
+    await closeTrashed(key, note)
+  }
+
+  /** Tab `key`'s file went to the Trash, here or from a phone: the tab closes, unsaved edits and all. */
+  async function closeTrashed(key: string, note: DocumentState) {
+    if (key === activeTabKeyRef.current) updateSession(discardChanges(sessionRef.current))
     else updateTabs(tabsRef.current.map((tab) => tab.key === key ? { ...tab, session: discardChanges(tab.session) } : tab))
     if (note.entryToken) setTree((old) => Object.fromEntries(Object.entries(old).map(([dir, state]) => [dir, { ...state, entries: state.entries.filter((entry) => entry.token !== note.entryToken) }])))
     // The file is gone either way; the draft is kept until the tab has really closed.

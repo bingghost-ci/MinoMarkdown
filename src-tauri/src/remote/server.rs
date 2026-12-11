@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::{Bytes, Incoming}, header, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mino_remote_protocol::{codes, AssetRequest, FileRequest, Info, ListRequest, PairReply, PairRequest, RangeRequest, SearchRequest, WatchReply, WatchRequest, Watched, KEY_HEADER, MAX_REQUEST_BYTES, MAX_WATCHED, PROTOCOL_VERSION, VERSION_HEADER, WATCH_SECONDS};
-use std::{collections::HashMap, convert::Infallible, net::{IpAddr, SocketAddr}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, convert::Infallible, net::{IpAddr, SocketAddr}, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::{net::TcpListener, sync::{watch, Semaphore}, task::JoinHandle};
 
 /// Open connections at once; more are closed as they arrive.
@@ -29,6 +29,7 @@ const SEEN_SAVE_SECONDS: u64 = 60;
 
 /// Reads one of the app's own files by its asset path.
 pub type AssetReader = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+pub type Trasher = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 /// What the server asks of the app around it. Tests give their own.
 pub struct Hooks {
@@ -44,6 +45,8 @@ pub struct Hooks {
     pub seen: Box<dyn Fn(&str) + Send + Sync>,
     /// Told that a phone was paired, so the settings page lists it.
     pub paired: Box<dyn Fn() + Send + Sync>,
+    /// Moves a file or folder inside a shared folder to the Trash, closing what Mino's windows show of it (T148).
+    pub trash: Trasher,
 }
 
 /// Phone viewing's state: the record, the wrong passwords seen lately, and the rate counters.
@@ -106,7 +109,7 @@ impl Remote {
         let record = self.record();
         let open = (self.hooks.open_folders)();
         let open_files = record.open_files(&open, &(self.hooks.open_files)());
-        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots(&open), open_files }
+        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots(&open), open_files, can_delete: record.allow_delete }
     }
 
     /// Pairs a phone that sends the password set on the Mac; no one has to be at the Mac. After `MAX_FAILURES`
@@ -175,7 +178,7 @@ fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> { ser
 pub fn status_of(code: &str) -> StatusCode {
     match code {
         codes::UNAUTHORIZED => StatusCode::UNAUTHORIZED,
-        codes::OUT_OF_SCOPE | codes::WRONG_PASSWORD | codes::PASSWORD_NOT_SET => StatusCode::FORBIDDEN,
+        codes::OUT_OF_SCOPE | codes::WRONG_PASSWORD | codes::PASSWORD_NOT_SET | codes::DELETE_NOT_ALLOWED => StatusCode::FORBIDDEN,
         codes::NOT_FOUND => StatusCode::NOT_FOUND,
         codes::CHANGED => StatusCode::CONFLICT,
         codes::FILE_TOO_LARGE | "IMAGE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
@@ -246,6 +249,17 @@ async fn route(remote: Arc<Remote>, peer: IpAddr, request: Request<Incoming>, st
             json(&blocking(move || read::search(&folder, &request.query, &|| *stopped.borrow() || Instant::now() >= deadline)).await?)
         }
         "watch" => json(&remote.watch(parse(&body)?, stop).await?),
+        // The one operation that changes anything: a file or folder the phone reads goes to the Mac's Trash, where
+        // it can be put back, and only while the user lets phones delete.
+        "trash" => {
+            if !remote.record().allow_delete { return Err(codes::DELETE_NOT_ALLOWED.into()); }
+            let request: FileRequest = parse(&body)?;
+            let folder = remote.folder(&request.root)?;
+            let target = blocking(move || read::entry(&folder, &request.path)).await?;
+            let trashing = remote.clone();
+            blocking(move || (trashing.hooks.trash)(&target)).await?;
+            json(&serde_json::json!({}))
+        }
         "asset" => {
             let request: AssetRequest = parse(&body)?;
             if !crate::app_assets::allowed_path(&request.path) { return Err(codes::OUT_OF_SCOPE.into()); }
@@ -351,6 +365,8 @@ mod tests {
             assets: Box::new(|path| (path == "/assets/x.woff2").then(|| b"wOF2".to_vec())),
             seen: Box::new(|_| {}),
             paired: Box::new(|| {}),
+            // The app moves it to the Trash; here it is removed, which is what the phone sees.
+            trash: Box::new(|path| if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.map_err(|_| "TRASH_FAILED".to_owned())),
         };
         let remote = Arc::new(Remote::new(dir.join("remote.json"), record, "Test Mac".into(), hooks));
         let server = Server::start(remote.clone(), identity.server_config().unwrap(), &[IpAddr::V4(Ipv4Addr::LOCALHOST)], 0).await.unwrap();
@@ -442,13 +458,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_phone_deletes_what_it_lists_and_nothing_else_and_only_while_allowed() {
+        let fixture = fixture().await;
+        let key = paired(&fixture).await;
+        let (port, pin, root) = (fixture.port(), fixture.fingerprint.clone(), fixture.root.id.clone());
+        let shared = fixture.dir.join("shared");
+        let info: Info = serde_json::from_slice(&send(port, &pin, "info", Some(&key), "{}", PROTOCOL_VERSION).await.unwrap().1).unwrap();
+        assert!(info.can_delete, "on unless the user turns it off");
+        let trash = |path: &str| format!(r#"{{"root":"{root}","path":"{path}"}}"#);
+        for (path, status) in [("", 403), ("..", 403), ("../secret.md", 403), ("linked.md", 403), ("gone.md", 404)] {
+            assert_eq!(send(port, &pin, "trash", Some(&key), &trash(path), PROTOCOL_VERSION).await.unwrap().0, status, "{path}");
+        }
+        assert!(fixture.dir.join("secret.md").exists() && shared.join("linked.md").exists());
+        assert_eq!(send(port, &pin, "trash", Some(&key), &trash("readme.md"), PROTOCOL_VERSION).await.unwrap(), (200, b"{}".to_vec()));
+        assert!(!shared.join("readme.md").exists());
+        assert_eq!(send(port, &pin, "trash", Some(&key), &trash("notes"), PROTOCOL_VERSION).await.unwrap().0, 200);
+        assert!(!shared.join("notes").exists());
+
+        fixture.remote.update(|record| record.allow_delete = false).unwrap();
+        assert_eq!(send(port, &pin, "trash", Some(&key), &trash("doc.pdf"), PROTOCOL_VERSION).await.unwrap(), (403, b"DELETE_NOT_ALLOWED".to_vec()));
+        assert!(shared.join("doc.pdf").exists());
+        let info: Info = serde_json::from_slice(&send(port, &pin, "info", Some(&key), "{}", PROTOCOL_VERSION).await.unwrap().1).unwrap();
+        assert!(!info.can_delete);
+        fs::remove_dir_all(&fixture.dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn without_a_valid_key_nothing_is_told() {
         let fixture = fixture().await;
         let key = paired(&fixture).await;
         let (port, pin, root) = (fixture.port(), fixture.fingerprint.clone(), fixture.root.id.clone());
         let list = format!(r#"{{"root":"{root}","path":""}}"#);
         for key in [None, Some("0".repeat(64)), Some("short".to_owned())] {
-            for operation in ["info", "list", "file", "search", "watch", "asset"] {
+            for operation in ["info", "list", "file", "search", "watch", "asset", "trash"] {
                 assert_eq!(send(port, &pin, operation, key.as_deref(), &list, PROTOCOL_VERSION).await.unwrap(), (401, b"UNAUTHORIZED".to_vec()), "{operation}");
             }
         }

@@ -490,6 +490,14 @@ pub fn workspace_entry_contents(window: WebviewWindow, store: State<'_, Workspac
     contents_at(&store, &documents, &entry_token)
 }
 
+/// Ends the sidebar's grants at or inside `path`, which a phone moved to the Trash, and gives their tokens.
+pub(crate) fn take_entries_within(store: &WorkspaceStore, path: &Path) -> Result<Vec<String>, String> {
+    let mut entries = store.0.lock().map_err(|_| "IO_ERROR")?;
+    let gone: Vec<String> = entries.iter().filter(|(_, item)| item.path.starts_with(path)).map(|(token, _)| token.clone()).collect();
+    for token in &gone { entries.remove(token); }
+    Ok(gone)
+}
+
 /// Ends the grants of an entry that left the disk and of everything that was inside it.
 fn forget_within(store: &WorkspaceStore, documents: &DocumentStore, path: &Path) -> Result<(), String> {
     store.0.lock().map_err(|_| "IO_ERROR")?.retain(|_, item| !item.path.starts_with(path));

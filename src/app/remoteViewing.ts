@@ -18,6 +18,8 @@ export type RemoteView = {
   passwordSet: boolean
   /** Whether the folders open in Mino's windows are shared too (T148). */
   shareOpen: boolean
+  /** Whether a paired phone may move a file or folder it reads to the Trash (T148). */
+  allowDelete: boolean
   computerName: string
   status: { running: boolean; port: number; addresses: string[]; fingerprint: string }
   folders: RemoteFolder[]
@@ -71,6 +73,7 @@ export function useRemoteViewing(transport: RemoteTransport | null = isTauri() ?
     removeDevice: (id: string) => change('remote_remove_device', { id }),
     setPassword: (password: string) => change('remote_set_password', { password }),
     setShareOpen: (shareOpen: boolean) => change('remote_set_share_open', { shareOpen }),
+    setAllowDelete: (allowDelete: boolean) => change('remote_set_allow_delete', { allowDelete }),
   }
 }
 export type RemoteViewing = ReturnType<typeof useRemoteViewing>

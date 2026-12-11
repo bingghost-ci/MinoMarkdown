@@ -21,7 +21,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const DISCOVERY_SECONDS: u32 = 3;
 /// What the page may ask a Mac. All are read-only; pairing has its own command. The first answer JSON, the second
 /// the bytes of a file (a piece of a PDF, an image a document shows).
-pub const OPERATIONS: &[&str] = &["info", "list", "file", "search", "watch"];
+pub const OPERATIONS: &[&str] = &["info", "list", "file", "search", "watch", "trash"];
 pub const BYTE_OPERATIONS: &[&str] = &["range", "image"];
 
 /// Seals and unseals keys: the Android Keystore on a phone, nothing elsewhere (tests and development).

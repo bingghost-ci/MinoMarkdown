@@ -11,6 +11,8 @@ import { dayNightOf, themeFor } from '../mobile/src/Appearance'
 import { forgetComputer, isAway, MAX_RECENT, readingPosition, recentFiles, rememberRecent, savePosition } from '../mobile/src/memory'
 import { renderExport } from '../src/features/export/renderHtml'
 
+/** When each copy of the fake was saved, oldest first: fixed, because documents are also fetched ahead at any moment. */
+const SAVED_ORDER = ['a.md', 'b.md', '笔记/d.md', '笔记/c.md']
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -26,7 +28,7 @@ beforeAll(() => {
  * Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. `state.away` makes
  * the Mac unreachable, with the copies of what was read before; `change()` answers the pending `watch`.
  */
-function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { root: string; path: string }[]; modified?: Record<string, number> } = {}) {
+function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { root: string; path: string }[]; modified?: Record<string, number>; canDelete?: boolean } = {}) {
   const computers: ComputerView[] = options.paired ? [{ id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:47615' }] : []
   const calls: string[] = []
   const tree: Record<string, ListPage[]> = {
@@ -58,7 +60,12 @@ function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { r
       if (operation === 'search') return { hits: [{ path: 'b.md', name: 'b.md', line: 3, snippet: '找到的一行', occurrence: 0 }, { path: '笔记/c.md', name: 'c.md', line: 1, snippet: '另一行', occurrence: 0 }], truncated: false, skipped: 0 } as T
       if (operation === 'info') {
         if (failInfo) throw failInfo
-        return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }], openFiles: options.openFiles } as T
+        return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }], openFiles: options.openFiles, canDelete: options.canDelete } as T
+      }
+      if (operation === 'trash') {
+        const path = body.path as string
+        for (const pages of Object.values(tree)) for (const page of pages) page.entries = page.entries.filter((entry) => entry.name !== path.split('/').pop())
+        return {} as T
       }
       if (operation === 'list') {
         const page = tree[body.path as string][(body.offset as number) === 0 ? 0 : 1]
@@ -66,7 +73,7 @@ function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { r
       }
       if (operation === 'file') {
         const document: RemoteDocument = { kind: 'markdown', size: 5, revision: `r${state.version}`, text: `# ${body.path} v${state.version}\n\n## 第二节\n\n![图](pic%20one.png)\n\n![缺](gone.png)` }
-        copies.set(`${id}|${body.root}|${body.path}`, { id, computer: label?.computer ?? '', root: body.root as string, rootName: label?.rootName ?? '', path: body.path as string, saved: 1_765_400_000 + copies.size, size: 2048, document })
+        copies.set(`${id}|${body.root}|${body.path}`, { id, computer: label?.computer ?? '', root: body.root as string, rootName: label?.rootName ?? '', path: body.path as string, saved: 1_765_400_000 + SAVED_ORDER.indexOf(body.path as string), size: 2048, document })
         return document as T
       }
       throw 'INVALID_REQUEST'
@@ -202,7 +209,7 @@ describe('Mino Reader', () => {
     expect(names(page)).toEqual(['笔记', 'a.md', 'b.md'])
     // A folder opens in place, under its name; closing it hides its files again.
     await click(button(page, '笔记'))
-    expect(calls.at(-1)).toBe('list {"root":"root-1","path":"笔记","offset":0}')
+    expect(calls).toContain('list {"root":"root-1","path":"笔记","offset":0}')
     expect(names(page)).toEqual(['笔记', 'c.md', 'd.md', 'a.md', 'b.md'])
     await click(button(page, '笔记'))
     expect(names(page)).toEqual(['笔记', 'a.md', 'b.md'])
@@ -322,7 +329,7 @@ describe('Mino Reader', () => {
     expect(page.querySelectorAll('.offline-list li')).toHaveLength(4)
     await click(page.querySelector<HTMLElement>('.offline-list .tool')!)
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
-    expect(calls.at(-1)).toBe('delete 笔记/c.md')
+    expect(calls).toContain('delete 笔记/c.md')
     await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(3))
     expect(recentFiles().map((file) => file.path)).toEqual(['b.md', 'a.md'])
 
@@ -335,7 +342,7 @@ describe('Mino Reader', () => {
     await click(button(page, '删除所选（3）'))
     expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除这 3 篇离线文档？')
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
-    expect(calls.at(-1)).toBe('delete 笔记/d.md,b.md,a.md')
+    expect(calls).toContain('delete 笔记/d.md,b.md,a.md')
     await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
   })
 
@@ -357,7 +364,7 @@ describe('Mino Reader', () => {
     await click(button(page, '全部删除'))
     expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档和最近阅读记录？')
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
-    expect(calls.at(-1)).toBe('clear')
+    expect(calls).toContain('clear')
     await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
     // The files read lately went with their copies.
     await goBack()
@@ -410,7 +417,7 @@ describe('Mino Reader', () => {
     await api.request('mac-1', 'file', { root: 'root-1', path: 'b.md' })
     calls.length = 0
     const page = await show(api, 0)
-    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toContain('正在保存到手机'))
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toContain('正在保存到手机'), { timeout: 15000 })
     await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toBe('已连接'), { timeout: 15000 })
     const files = calls.filter((call) => call.startsWith('file '))
     expect(files).toEqual(['file {"root":"root-1","path":"a.md"}', 'file {"root":"root-1","path":"笔记/c.md"}', 'file {"root":"root-1","path":"笔记/d.md"}'])
@@ -424,6 +431,50 @@ describe('Mino Reader', () => {
     const { SYNC_BUDGET_BYTES } = await import('../mobile/src/prefetch')
     const limit = /pub const LIMIT_BYTES: u64 = ([\d* ]+);/.exec(readFileSync('mobile/src-tauri/src/offline.rs', 'utf8'))![1]
     expect(SYNC_BUDGET_BYTES * 2).toBe(limit.split('*').reduce((product, factor) => product * Number(factor.trim()), 1))
+  })
+
+  it('deletes a file or folder on the computer from the tree or while reading it, and forgets it on the phone', async () => {
+    const { api, calls } = fakeApi({ paired: true, canDelete: true })
+    const page = await show(api)
+    await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
+    await click(button(page, 'Notes'))
+    expect(page.textContent).toContain('长按文件或文件夹，可以在电脑上删除。')
+    // A long press on a folder asks first, and says the Trash keeps it.
+    await act(async () => { button(page, '笔记').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('把文件夹“笔记”和其中的全部文件移到电脑的废纸篓？')
+    await click(button(page, '取消'))
+    expect(calls.some((call) => call.startsWith('trash'))).toBe(false)
+    await act(async () => { button(page, '笔记').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
+    expect(calls).toContain('trash {"root":"root-1","path":"笔记"}')
+    expect(names(page)).toEqual(['a.md'])
+
+    // While reading: the bin in the top bar, then back to the tree without it; its copy and recent entry are gone.
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
+    expect(await api.offline('mac-1', 'root-1', 'a.md')).not.toBeNull()
+    await click(page.querySelector<HTMLElement>('[aria-label="在电脑上删除"]')!)
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('把“a.md”移到电脑的废纸篓？')
+    await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
+    expect(calls).toContain('trash {"root":"root-1","path":"a.md"}')
+    await vi.waitFor(() => expect(page.querySelector('.tree')).toBeTruthy())
+    expect(names(page)).toEqual([])
+    expect(button(page, '加载更多')).toBeTruthy()
+    expect(await api.offline('mac-1', 'root-1', 'a.md')).toBeNull()
+    expect(recentFiles()).toEqual([])
+  })
+
+  it('offers no delete when the computer does not allow it', async () => {
+    const { api } = fakeApi({ paired: true })
+    const page = await show(api)
+    await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
+    await click(button(page, 'Notes'))
+    expect(page.textContent).not.toContain('长按文件或文件夹')
+    await act(async () => { button(page, 'a.md').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    expect(page.querySelector('.sheet.confirm')).toBeNull()
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
+    expect(page.querySelector('[aria-label="在电脑上删除"]')).toBeNull()
   })
 
   it('keeps looking on the home screen: a Mac that turns phone viewing on later shows up with no tap', async () => {
@@ -449,7 +500,7 @@ describe('Mino Reader', () => {
     await click(page.querySelector<HTMLElement>('.manual button[type="submit"]')!)
     expect(calls).toContain('pair 10.0.2.2 书房 1234')
     await vi.waitFor(() => expect(page.querySelector('.computer strong')?.textContent).toBe('书房的 Mac'))
-    for (const code of ['UNREACHABLE', 'CERTIFICATE_MISMATCH', 'UNAUTHORIZED', 'WRONG_PASSWORD', 'PASSWORD_NOT_SET', 'UPGRADE_DESKTOP', 'UPGRADE_MOBILE', 'TOO_MANY_REQUESTS', 'INVALID_ADDRESS', 'NOT_FOUND', 'OUT_OF_SCOPE']) {
+    for (const code of ['UNREACHABLE', 'CERTIFICATE_MISMATCH', 'UNAUTHORIZED', 'WRONG_PASSWORD', 'PASSWORD_NOT_SET', 'UPGRADE_DESKTOP', 'UPGRADE_MOBILE', 'TOO_MANY_REQUESTS', 'INVALID_ADDRESS', 'NOT_FOUND', 'OUT_OF_SCOPE', 'DELETE_NOT_ALLOWED', 'TRASH_FAILED']) {
       expect(messageFor(code, 'zh')).not.toContain(code)
       expect(messageFor(code, 'en')).not.toContain(code)
     }

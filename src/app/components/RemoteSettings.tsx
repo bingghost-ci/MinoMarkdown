@@ -10,7 +10,9 @@ import './RemoteSettings.css'
  */
 const english: Record<string, string> = {
   '开启手机查看': 'Turn On Phone Viewing',
-  '同一个 Wi‑Fi 里连上的手机可以阅读下面共享的文件夹，只能看，不能改。关闭时 Mino 不监听任何网络端口。': 'Phones connected on the same Wi‑Fi can read the folders shared below; they can read, never change. While this is off, Mino listens on no network port.',
+  '同一个 Wi‑Fi 里连上的手机可以阅读下面共享的文件夹，不能修改内容。关闭时 Mino 不监听任何网络端口。': 'Phones connected on the same Wi‑Fi can read the folders shared below, never edit them. While this is off, Mino listens on no network port.',
+  '允许手机删除文件': 'Let Phones Delete Files',
+  '手机上删除的文件或文件夹会移到这台 Mac 的废纸篓，可以从废纸篓放回': 'A file or folder deleted on a phone goes to this Mac’s Trash, where it can be put back',
   '正在等待局域网连接…': 'Waiting for a local network…',
   '手机连接的地址：': 'Phones connect to: ',
   '共享的文件夹': 'Shared Folders',
@@ -79,7 +81,7 @@ export function RemoteSettingsView({ language, remote }: { language: Language; r
     if (await remote.setPassword(password)) { setPassword(''); setSaved(true) }
   }
   return <div className="remote-settings">
-    <ToggleRow title={t('开启手机查看')} note={t('同一个 Wi‑Fi 里连上的手机可以阅读下面共享的文件夹，只能看，不能改。关闭时 Mino 不监听任何网络端口。')} checked={view.enabled} onChange={(checked) => void remote.setEnabled(checked)} />
+    <ToggleRow title={t('开启手机查看')} note={t('同一个 Wi‑Fi 里连上的手机可以阅读下面共享的文件夹，不能修改内容。关闭时 Mino 不监听任何网络端口。')} checked={view.enabled} onChange={(checked) => void remote.setEnabled(checked)} />
     {view.enabled && <p className="settings-note remote-address" role="status">{running ? `${t('手机连接的地址：')}${view.status.addresses.map((address) => address.includes(':') ? `[${address}]:${view.status.port}` : `${address}:${view.status.port}`).join('  ')}` : t('正在等待局域网连接…')}</p>}
     {error && <p className="settings-note remote-error" role="alert">{t('操作没有完成：')}{error}</p>}
 
@@ -110,5 +112,6 @@ export function RemoteSettingsView({ language, remote }: { language: Language; r
 
     <div className="settings-section-heading" />
     <ToggleRow title={t('开着手机查看时不让 Mac 空闲睡眠')} note={view.awakeHeld ? t('正在阻止空闲睡眠') : t('只阻止闲置时自动睡眠；合上屏幕、手动睡眠或电量不足时照常睡眠。默认关闭')} checked={view.keepAwake} onChange={(checked) => void remote.setKeepAwake(checked)} />
+    <ToggleRow title={t('允许手机删除文件')} note={t('手机上删除的文件或文件夹会移到这台 Mac 的废纸篓，可以从废纸篓放回')} checked={view.allowDelete} onChange={(checked) => void remote.setAllowDelete(checked)} />
   </div>
 }

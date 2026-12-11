@@ -51,6 +51,10 @@ pub mod codes {
     pub const INVALID_QUERY: &str = "INVALID_QUERY";
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
     pub const TOO_MANY_REQUESTS: &str = "TOO_MANY_REQUESTS";
+    /// The Mac does not let phones delete files (the switch in its settings is off).
+    pub const DELETE_NOT_ALLOWED: &str = "DELETE_NOT_ALLOWED";
+    /// The Mac could not move the file to its Trash.
+    pub const TRASH_FAILED: &str = "TRASH_FAILED";
     pub const IO_ERROR: &str = "IO_ERROR";
 }
 
@@ -165,6 +169,8 @@ pub struct Info {
     pub name: String, pub protocol: u32, pub computer_id: String, pub reading: serde_json::Value, pub roots: Vec<Root>,
     /// The documents open in Mino's windows now that lie in one of `roots`, so the phone can open them with one tap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub open_files: Vec<OpenFile>,
+    /// Whether the phone may move a file or folder of `roots` to the Mac's Trash (`trash`, T148); false from older Macs.
+    #[serde(default)] pub can_delete: bool,
 }
 
 /// A document open on the Mac, named as the phone asks for a file: a root id and a path relative to it.

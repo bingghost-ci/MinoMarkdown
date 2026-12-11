@@ -188,3 +188,4 @@ form button, .error button, .more { border: 1px solid var(--line); border-radius
 .notice > button { flex: none; }
 .notice.is-action { color: var(--accent); font-weight: 500; }
 .notice.is-action > svg { color: var(--accent); }
+.tree-hint { margin: 1rem 0 0; font-size: 0.75rem; }

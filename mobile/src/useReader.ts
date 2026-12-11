@@ -307,6 +307,29 @@ export function useReader(api: ReaderApi) {
     } catch (reason) { setError(String(reason)) }
   }
 
+  /** Whether computer `id` answers now and lets this phone move its files to the Trash. */
+  const canDelete = (id: string) => infos[id]?.canDelete === true && reach[id]?.state === 'online'
+
+  /**
+   * Moves a file or folder to the computer's Trash (T148), then forgets it on the phone too: its offline copies,
+   * its place in the recent list and in the tree. Mino on the computer closes it if it was open.
+   */
+  async function trash(id: string, root: Root, path: string): Promise<boolean> {
+    try { await api.request(id, 'trash', { root: root.id, path }) } catch (reason) { setError(String(reason)); return false }
+    const inside = (other: string) => other === path || other.startsWith(`${path}/`)
+    const copies = (await api.offlineList().catch(() => [])).filter((copy) => copy.id === id && copy.root === root.id && inside(copy.path))
+    if (copies.length > 0) await api.offlineDelete(copies.map((copy) => ({ id, root: root.id, path: copy.path }))).catch(() => undefined)
+    setRecent(forgetRecent(recentFiles().filter((file) => file.id === id && file.root.id === root.id && inside(file.path)).map((file) => ({ id, root: root.id, path: file.path }))))
+    const parent = parentOf(path)
+    setTree((current) => current?.key !== placeKey(id, root.id, '') ? current : {
+      ...current,
+      branches: Object.fromEntries(Object.entries(current.branches).filter(([folder]) => !inside(folder)).map(([folder, branch]) => [folder, folder === parent ? { ...branch, entries: branch.entries.filter((entry) => join(parent, entry.name) !== path) } : branch])),
+      expanded: current.expanded.filter((folder) => !inside(folder)),
+    })
+    void connect(id, true)
+    return true
+  }
+
   async function deleteCopies(entries: OfflineEntry[]) {
     try {
       const places = entries.map(({ id, root, path }) => ({ id, root, path }))
@@ -325,7 +348,7 @@ export function useReader(api: ReaderApi) {
     opened: screen.kind === 'file' && opened?.key === screenKey ? opened : null,
     found: screen.kind === 'folder' && found?.key === screenKey ? found : null,
     offline, error, pairing,
-    back, pair, connect, lookAround, openRoot, toggle, openFile, openRecent, openCopy, openHit, search, retry, forget, setAddress, siblings, openSibling, openFilesOf, openOpened,
+    back, pair, connect, canDelete, trash, lookAround, openRoot, toggle, openFile, openRecent, openCopy, openHit, search, retry, forget, setAddress, siblings, openSibling, openFilesOf, openOpened,
     deleteCopies, clearCopies,
     openOffline: () => push({ kind: 'offline' }),
     clearSearch: () => setFound(null),

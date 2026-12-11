@@ -26,6 +26,8 @@ const messages: Record<string, [string, string]> = {
   UNSUPPORTED_FORMAT: ['手机上打不开这种文件。', 'This kind of file can’t be opened on the phone.'],
   TOO_MANY_REQUESTS: ['请求太频繁，或密码错得太多。请过几分钟再试。', 'Too many requests, or too many wrong passwords. Try again in a few minutes.'],
   INVALID_QUERY: ['搜索词太长或为空。', 'The search is empty or too long.'],
+  DELETE_NOT_ALLOWED: ['这台电脑不允许手机删除文件。可以在电脑的 Mino“设置 → 手机查看”里打开“允许手机删除文件”。', 'This computer doesn’t let phones delete files. Turn on “Let Phones Delete Files” in Mino’s Settings › Phone Viewing on the computer.'],
+  TRASH_FAILED: ['电脑没能把它移到废纸篓。', 'The computer couldn’t move it to the Trash.'],
 }
 
 /** The sentence for an error, or a general one with the code for anything unforeseen. */
@@ -119,6 +121,11 @@ const words: Record<string, string> = {
   '删除手机上的全部离线文档和最近阅读记录？电脑上的文件不受影响。': 'Delete all offline documents and the recently read list on this phone? The files on the computer stay as they are.',
   '删除“{name}”的离线副本？电脑上的文件不受影响。': 'Delete the offline copy of “{name}”? The file on the computer stays as it is.',
   '删除这 {n} 篇离线文档？电脑上的文件不受影响。': 'Delete these {n} offline documents? The files on the computer stay as they are.',
+  '在电脑上删除': 'Delete on the Computer',
+  '把“{name}”移到电脑的废纸篓？': 'Move “{name}” to the computer’s Trash?',
+  '把文件夹“{name}”和其中的全部文件移到电脑的废纸篓？': 'Move the folder “{name}” and everything in it to the computer’s Trash?',
+  '电脑上和手机上的都会删除，可以在电脑的废纸篓里找回。': 'It goes from the computer and the phone; it can be put back from the computer’s Trash.',
+  '长按文件或文件夹，可以在电脑上删除。': 'Touch and hold a file or folder to delete it on the computer.',
 }
 
 /** The screens’ text, then the desktop's own words for what the two apps share (style and layout names). */

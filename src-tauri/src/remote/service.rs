@@ -55,6 +55,7 @@ pub struct View {
     pub awake_held: bool,
     pub password_set: bool,
     pub share_open: bool,
+    pub allow_delete: bool,
     pub computer_name: String,
     pub status: Status,
     pub folders: Vec<FolderView>,
@@ -77,13 +78,30 @@ fn folder_view(id: String, path: &Path) -> FolderView {
     FolderView { id, name, path: path.display().to_string() }
 }
 
+/// What a phone deleted, as the windows know it: the tabs (document tokens) and sidebar entries to drop.
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Trashed { documents: Vec<String>, entries: Vec<String> }
+
+/// Moves a file or folder a phone deleted to the Trash (T148), never a folder open in a window or one around it. A
+/// document open in a window goes too: the windows are told to close its tab and drop it from the sidebar.
+fn trash(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let documents = app.state::<crate::documents::DocumentStore>();
+    let entries = app.state::<crate::workspace::WorkspaceStore>();
+    if entries.roots().iter().any(|root| root.starts_with(path)) { return Err(mino_remote_protocol::codes::OUT_OF_SCOPE.into()); }
+    crate::documents::removing_for_phone(|| crate::workspace::move_to_trash(path))?;
+    let trashed = Trashed { documents: crate::documents::grants_within(&documents, path)?, entries: crate::workspace::take_entries_within(&entries, path)? };
+    let _ = app.emit("remote-trashed", &trashed);
+    Ok(())
+}
+
 impl RemoteService {
     /// The phone viewing state, loaded from `remote.json` the first time.
     pub fn remote(&self, app: &AppHandle) -> Result<Arc<Remote>, String> {
         let mut slot = self.remote.lock().map_err(|_| "IO_ERROR")?;
         if let Some(remote) = slot.as_ref() { return Ok(remote.clone()); }
         let path = crate::fs::app_data::record_path(app, RECORD_NAME)?;
-        let (windows, tabs, settings, assets, seer, pairer) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+        let (windows, tabs, settings, assets, seer, pairer, trasher) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
         let hooks = Hooks {
             open_folders: Box::new(move || open_folders(&windows)),
             open_files: Box::new(move || tabs.state::<crate::documents::DocumentStore>().open_paths()),
@@ -91,6 +109,7 @@ impl RemoteService {
             assets: Box::new(move |path| crate::app_assets::bundled(&assets, path)),
             seen: Box::new(move |_| seer.state::<RemoteService>().request_seen(&seer)),
             paired: Box::new(move || { let _ = pairer.emit("remote-changed", ()); }),
+            trash: Box::new(move |path| trash(&trasher, path)),
         };
         let remote = Arc::new(Remote::new(path.clone(), RemoteRecord::load(&path), network::computer_name(), hooks));
         *slot = Some(remote.clone());
@@ -185,6 +204,7 @@ impl RemoteService {
             awake_held: self.power.lock().map(|slot| slot.is_some()).unwrap_or(false),
             password_set: record.password.is_some(),
             share_open: record.share_open,
+            allow_delete: record.allow_delete,
             computer_name: network::computer_name(),
             status: self.status().await,
             folders: record.shares.iter().map(|share| folder_view(share.id.clone(), &share.path)).collect(),
@@ -306,6 +326,13 @@ pub async fn remote_set_password(app: AppHandle, window: tauri::WebviewWindow, s
     service.change(&app, |record| { record.password = Some(password); record.enabled = true; Ok(()) }).await
 }
 
+/// Whether a paired phone may move a file or folder it reads to the Trash (T148).
+#[tauri::command(async)]
+pub async fn remote_set_allow_delete(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, allow_delete: bool) -> Result<View, String> {
+    crate::require_app_window(&window)?;
+    service.change(&app, |record| { record.allow_delete = allow_delete; Ok(()) }).await
+}
+
 /// Whether the folders open in Mino's windows are shared with phones as well.
 #[tauri::command(async)]
 pub async fn remote_set_share_open(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, share_open: bool) -> Result<View, String> {
@@ -328,6 +355,6 @@ mod tests {
     #[test]
     fn an_older_record_reads_with_phone_viewing_off() {
         let record: RemoteRecord = serde_json::from_value(serde_json::json!({ "version": 1, "computerId": "0123456789abcdef01234567" })).unwrap();
-        assert!(!record.enabled && !record.keep_awake && record.share_open && record.password.is_none());
+        assert!(!record.enabled && !record.keep_awake && record.share_open && record.allow_delete && record.password.is_none());
     }
 }
