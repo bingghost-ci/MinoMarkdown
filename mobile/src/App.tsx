@@ -25,15 +25,16 @@ export function App() {
   return <ReaderApp api={api} />
 }
 
-export function ReaderApp({ api }: { api: ReaderApi }) {
+/** `syncAfterMs`: when the copy of whole folders starts (`prefetch.ts`); tests that do not want it pass `Infinity`. */
+export function ReaderApp({ api, syncAfterMs }: { api: ReaderApi; syncAfterMs?: number }) {
   const reader = useReader(api)
   const phoneLook = usePhoneLook()
-  usePrefetch(api, reader, phoneLook)
+  const syncing = usePrefetch(api, reader, phoneLook, syncAfterMs)
   const { screen } = reader
   return <main className={screen.kind === 'file' ? 'screen is-reading' : 'screen'}>
     {reader.error && <div className="error" role="alert"><p>{messageFor(reader.error)}</p>
       <div className="row">{(screen.kind === 'folder' || screen.kind === 'file') && <button type="button" onClick={reader.retry}>{t('重试')}</button>}<button type="button" onClick={reader.dismissError}>×</button></div></div>}
-    {screen.kind === 'home' && <Home reader={reader} />}
+    {screen.kind === 'home' && <Home reader={reader} syncing={syncing} />}
     {screen.kind === 'folder' && <FolderView key={placeKey(screen.id, screen.root.id, '')} reader={reader} />}
     {screen.kind === 'file' && <FileView api={api} reader={reader} screen={screen} phoneLook={phoneLook} />}
     {screen.kind === 'offline' && <OfflineView reader={reader} />}

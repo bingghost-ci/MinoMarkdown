@@ -3,14 +3,17 @@
 //! and of the file's place in the shared folder, so no name or path from the Mac becomes a file name here. Beside
 //! each document lies a small `.meta` file saying what it is (Mac, folder, path, when), for the list the reader
 //! manages its copies in, and its images are named after it, so deleting a document deletes them too. The copies
-//! together stay under a size limit; the ones read longest ago go first.
+//! together stay under a size limit; the ones read longest ago go first. The pages of the folder listings read are
+//! kept too (`.list`, a few kilobytes each, never weighed), so a shared folder's tree can be walked while its Mac is
+//! away.
 
 use mino_remote_protocol::{hex, sha256};
 use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, time::SystemTime};
 
-/// What all copies may take together.
-pub const LIMIT_BYTES: u64 = 200 * 1024 * 1024;
+/// What all copies may take together. The page's copy of whole folders stops at half of it (`SYNC_BUDGET_BYTES` in
+/// `mobile/src/prefetch.ts`, compared by a test), so what is read stays.
+pub const LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 /// The most a `.meta` file may hold.
 const META_LIMIT: u64 = 16 * 1024;
 
@@ -40,6 +43,17 @@ impl Offline {
     fn image(&self, id: &str, root: &str, owner: &str, path: &str) -> PathBuf {
         self.directory.join(format!("{}-{}.img", Self::stem(id, root, owner), &hex(&sha256(path.as_bytes()))[..16]))
     }
+
+    /// A page of a folder listing: `<mac>-<place>.list`.
+    fn listing(&self, id: &str, root: &str, path: &str, offset: u64) -> PathBuf {
+        self.directory.join(format!("{}{}.list", Self::prefix(id), &hex(&sha256(format!("{root}\0{path}\0{offset}").as_bytes()))[..40]))
+    }
+
+    pub fn keep_listing(&self, id: &str, root: &str, path: &str, offset: u64, bytes: &[u8]) {
+        if bytes.len() as u64 <= META_LIMIT * 64 { self.write(&self.listing(id, root, path, offset), bytes); }
+    }
+
+    pub fn read_listing(&self, id: &str, root: &str, path: &str, offset: u64) -> Option<Vec<u8>> { std::fs::read(self.listing(id, root, path, offset)).ok() }
 
     /// Writes beside and renames over, so a copy is whole or absent. A copy that cannot be written is simply not
     /// there later: reading online never depends on it.
@@ -225,6 +239,10 @@ mod tests {
         assert_eq!(offline.list().len(), 1);
         assert!(offline.read_document("mac-2", "r", "a.md").is_none());
 
+        offline.keep_listing("mac-1", "r", "", 0, br#"{"entries":[]}"#);
+        assert_eq!(offline.read_listing("mac-1", "r", "", 0).unwrap(), br#"{"entries":[]}"#);
+        assert!(offline.read_listing("mac-1", "r", "", 200).is_none(), "each page apart");
+        assert_eq!(offline.list().len(), 1, "a listing is not a document");
         offline.clear();
         assert!(offline.list().is_empty());
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
@@ -237,7 +255,9 @@ mod tests {
         offline.keep_document(&meta("mac-1", "a.md", 1), b"one");
         offline.keep_image("mac-1", "r", "a.md", "a.png", b"png");
         offline.keep_document(&meta("mac-2", "a.md", 1), b"two");
+        offline.keep_listing("mac-1", "r", "", 0, b"{}");
         offline.forget("mac-1");
+        assert!(offline.read_listing("mac-1", "r", "", 0).is_none(), "its folder listings go too");
         assert!(offline.read_document("mac-1", "r", "a.md").is_none());
         assert!(offline.read_image("mac-1", "r", "a.md", "a.png").is_none());
         assert_eq!(offline.read_document("mac-2", "r", "a.md").unwrap(), b"two");

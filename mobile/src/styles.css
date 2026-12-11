@@ -59,8 +59,13 @@ form button, .error button, .more { border: 1px solid var(--line); border-radius
 .reach.is-away::before { background: #c98a1b; }
 .computer .list li:last-child { border-bottom: 0; }
 .computer .list { border-top: 1px solid var(--line); }
-.computer-section { margin: 0.75rem 0 0.25rem; color: var(--muted); font-size: 0.75rem; font-weight: 500; }
-.computer .open-files { margin-bottom: 0.25rem; }
+.count, .list li > button > span.count { flex: none; min-width: 1.5rem; padding: 0.0625rem 0.5rem; border-radius: 0.75rem; background: var(--line); color: var(--muted); font-size: 0.75rem; text-align: center; }
+.fold-mark { flex: none; width: 1.125rem; height: 1.125rem; color: var(--muted); transition: transform 0.2s; }
+[aria-expanded="true"] > .fold-mark { transform: rotate(180deg); }
+.list .open-files { margin: 0 0 0.25rem 2rem; border-top: 1px solid var(--line); }
+.list .open-files li:last-child { border-bottom: 0; }
+.fold-head { display: flex; align-items: center; gap: 0.5rem; width: 100%; margin: 1.75rem 0 0.5rem; border: 0; padding: 0; background: none; color: inherit; text-align: left; }
+.fold-head h2 { flex: 1; margin: 0; }
 .spin { width: 1.25rem; height: 1.25rem; margin: 0 0.625rem; color: var(--muted); animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-top: 1.75rem; }

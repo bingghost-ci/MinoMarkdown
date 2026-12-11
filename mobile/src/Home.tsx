@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { ChevronRight, Ellipsis, Eye, EyeOff, FileText, FolderOpen, HardDriveDownload, History, KeyRound, Laptop, LoaderCircle, RefreshCw, Wifi } from 'lucide-react'
-import { placeKey } from './memory'
+import { ChevronDown, ChevronRight, Ellipsis, Eye, EyeOff, FileText, FolderOpen, HardDriveDownload, History, KeyRound, Laptop, LoaderCircle, RefreshCw, Wifi } from 'lucide-react'
+import { isUnfolded, placeKey, setUnfolded } from './memory'
+import type { Syncing } from './prefetch'
 import { messageFor, t } from './messages'
 import { nameOf, type Reach, type Reader } from './useReader'
 
@@ -10,10 +11,14 @@ const needsPassword = (reach: Reach | undefined) => reach?.state === 'away' && (
 /**
  * The home screen (T148): the paired computers, connected by themselves, each with the folders it shares; the
  * files read lately; the Macs on the Wi-Fi not paired yet, each a tap and a password away; an address typed by hand
- * for a network where Bonjour does not reach; and the documents kept on the phone.
+ * for a network where Bonjour does not reach; and the documents kept on the phone. The documents open in Mino and
+ * the files read lately are folded under one line each until unfolded, and the phone remembers which are.
+ * `syncing` says which computers' folders are being saved to the phone (`prefetch.ts`).
  */
-export function Home({ reader }: { reader: Reader }) {
+export function Home({ reader, syncing = {} }: { reader: Reader; syncing?: Syncing }) {
   const [asking, setAsking] = useState<{ name: string; address: string } | null>(null)
+  const [unfolded, setFolds] = useState(() => ({ open: isUnfolded('open'), recent: isUnfolded('recent') }))
+  const fold = (name: keyof typeof unfolded) => { setUnfolded(name, !unfolded[name]); setFolds({ ...unfolded, [name]: !unfolded[name] }) }
   const others = (reader.nearby ?? []).filter((mac) => !mac.paired)
   return <>
     <header className="home-bar">
@@ -25,33 +30,37 @@ export function Home({ reader }: { reader: Reader }) {
     {reader.computers.map((computer) => {
       const reach = reader.reach[computer.id]
       const roots = reader.infos[computer.id]?.roots ?? []
+      const opened = reach?.state === 'online' ? reader.openFilesOf(computer.id) : []
+      const saving = syncing[computer.id]
       return <section key={computer.id} className="computer">
         <div className="computer-head">
           <Laptop aria-hidden="true" />
-          <span><strong>{computer.name}</strong><small className={`reach is-${reach?.state ?? 'away'}`}>{reachText(reach)}</small></span>
+          <span><strong>{computer.name}</strong><small className={`reach is-${reach?.state ?? 'away'}`}>{reachText(reach)}{saving !== undefined && ` · ${t('正在保存到手机')}${saving > 0 ? `（${t('{n} 篇').replace('{n}', String(saving))}）` : '…'}`}</small></span>
           {reach?.state === 'connecting' ? <LoaderCircle className="spin" aria-hidden="true" /> : reach?.state === 'away' && <button type="button" className="tool" aria-label={t('重新连接')} onClick={() => void reader.connect(computer.id)}><RefreshCw aria-hidden="true" /></button>}
         </div>
         {needsPassword(reach) && <button type="button" className="primary" onClick={() => setAsking({ name: computer.name, address: computer.address ?? '' })}><KeyRound aria-hidden="true" />{t('重新输入密码')}</button>}
         {roots.length === 0 && reach?.state === 'online' && <p className="hint">{t('这台电脑还没有共享文件夹：在电脑的 Mino 里打开一个文件夹，或在“手机查看”里添加。')}</p>}
-        {reach?.state === 'online' && reader.openFilesOf(computer.id).length > 0 && <>
-          <h3 className="computer-section">{t('在 Mino 里打开着的文档')}</h3>
-          <ul className="list open-files">{reader.openFilesOf(computer.id).map((file) => <li key={`${file.root.id}:${file.path}`}>
-            <button type="button" onClick={() => reader.openOpened(computer.id, file)}><FileText aria-hidden="true" /><span><strong>{nameOf(file.path)}</strong><small>{[file.root.name, ...file.path.split('/').slice(0, -1)].join(' › ')}</small></span><ChevronRight aria-hidden="true" /></button>
-          </li>)}</ul>
-          <h3 className="computer-section">{t('文件夹')}</h3>
-        </>}
-        {reach?.state !== 'away' && <ul className="list">{roots.map((root) => <li key={root.id}>
-          <button type="button" onClick={() => reader.openRoot(computer.id, root)}><FolderOpen aria-hidden="true" /><span><strong>{root.name}</strong>{root.open && <small>{t('在 Mino 里打开着')}</small>}</span><ChevronRight aria-hidden="true" /></button>
-        </li>)}</ul>}
+        {/* The folders stay listed while the Mac is away: their trees were kept on the phone as they were walked. */}
+        <ul className="list">
+          {opened.length > 0 && <li>
+            <button type="button" aria-expanded={unfolded.open} onClick={() => fold('open')}><FileText aria-hidden="true" /><span><strong>{t('在 Mino 里打开着的文档')}</strong></span><span className="count">{opened.length}</span><ChevronDown className="fold-mark" aria-hidden="true" /></button>
+            {unfolded.open && <ul className="list open-files">{opened.map((file) => <li key={`${file.root.id}:${file.path}`}>
+              <button type="button" onClick={() => reader.openOpened(computer.id, file)}><span><strong>{nameOf(file.path)}</strong><small>{[file.root.name, ...file.path.split('/').slice(0, -1)].join(' › ')}</small></span><ChevronRight aria-hidden="true" /></button>
+            </li>)}</ul>}
+          </li>}
+          {roots.map((root) => <li key={root.id}>
+            <button type="button" onClick={() => reader.openRoot(computer.id, root)}><FolderOpen aria-hidden="true" /><span><strong>{root.name}</strong>{root.open && <small>{t('在 Mino 里打开着')}</small>}</span><ChevronRight aria-hidden="true" /></button>
+          </li>)}
+        </ul>
         <ComputerMore reader={reader} id={computer.id} />
       </section>
     })}
 
     {reader.recent.length > 0 && <section>
-      <h2>{t('最近阅读')}</h2>
-      <ul className="list">{reader.recent.slice(0, 8).map((file) => <li key={placeKey(file.id, file.root.id, file.path)}>
+      <button type="button" className="fold-head" aria-expanded={unfolded.recent} onClick={() => fold('recent')}><h2>{t('最近阅读')}</h2><span className="count">{Math.min(reader.recent.length, 8)}</span><ChevronDown className="fold-mark" aria-hidden="true" /></button>
+      {unfolded.recent && <ul className="list">{reader.recent.slice(0, 8).map((file) => <li key={placeKey(file.id, file.root.id, file.path)}>
         <button type="button" onClick={() => reader.openRecent(file)}><History aria-hidden="true" /><span><strong>{nameOf(file.path)}</strong><small>{[file.computer, file.root.name, ...file.path.split('/').slice(0, -1)].filter(Boolean).join(' › ')}</small></span><ChevronRight aria-hidden="true" /></button>
-      </li>)}</ul>
+      </li>)}</ul>}
     </section>}
 
     {reader.computers.length > 0 && others.length === 0 && !reader.looking ? <section><ManualAdd reader={reader} label={t('添加其他电脑')} /></section> : <section>

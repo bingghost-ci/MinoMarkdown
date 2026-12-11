@@ -243,8 +243,18 @@ impl Reader {
     /// document read, for the list of offline copies.
     pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, label: Option<Label>, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
         if !OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
-        let answer = self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await?;
+        // A folder listing is kept, and given back while the Mac is away, so the tree of a shared folder can be walked offline.
+        let listing = (operation == "list").then(|| (body["root"].as_str().unwrap_or_default(), body["path"].as_str().unwrap_or_default(), body["offset"].as_u64().unwrap_or(0)));
+        let answer = match self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await {
+            Ok(answer) => answer,
+            Err(code) if away(&code) => {
+                let kept = listing.and_then(|(root, path, offset)| self.offline.read_listing(id, root, path, offset));
+                return kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or(code);
+            }
+            Err(code) => return Err(code),
+        };
         let value: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
+        if let Some((root, path, offset)) = listing { self.offline.keep_listing(id, root, path, offset, &answer.body); }
         // A document with text is kept for reading offline; a PDF is read a piece at a time and is not.
         if let (true, Some(root), Some(path)) = (operation == "file" && value["text"].is_string(), body["root"].as_str(), body["path"].as_str()) {
             let saved = now_seconds();
@@ -585,6 +595,7 @@ mod tests {
         let document = reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), Some(label), &Unsealed).await.unwrap();
         assert_eq!(reader.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
         reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "b.md" }), None, &Unsealed).await.unwrap();
+        let folder = reader.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "笔记", "offset": 0 }), None, &Unsealed).await.unwrap();
         let listed = reader.offline_list();
         assert_eq!(listed.len(), 2);
         let a = listed.iter().find(|listed| listed.meta.path == "笔记/a.md").unwrap();
@@ -601,6 +612,9 @@ mod tests {
         assert!(copy.saved > 0);
         assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
         assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/b.png", &Unsealed).await.unwrap_err(), UNREACHABLE, "an image never read has no copy");
+        // The folders listed are walked as they were; one never listed is not there.
+        assert_eq!(away.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "笔记", "offset": 0 }), None, &Unsealed).await.unwrap(), folder);
+        assert_eq!(away.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "其他", "offset": 0 }), None, &Unsealed).await.unwrap_err(), UNREACHABLE);
 
         away.offline_delete(vec![Place { id: MAC.into(), root: "r".into(), path: "笔记/a.md".into() }]);
         assert!(away.offline_document(MAC, "r", "笔记/a.md").is_none());

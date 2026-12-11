@@ -97,10 +97,11 @@ pub fn resolve_reference(document: &str, reference: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Root { pub id: String, pub name: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub open: bool }
 
-/// One entry of a folder listing.
+/// One entry of a folder listing. `modified` is a file's modification time in seconds since 1970, so a phone keeping
+/// copies can tell which ones changed without fetching them (T148); absent for a folder and from older Macs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Entry { pub name: String, pub directory: bool }
+pub struct Entry { pub name: String, pub directory: bool, #[serde(default, skip_serializing_if = "Option::is_none")] pub modified: Option<u64> }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

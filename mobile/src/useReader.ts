@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ComputerView, Entry, Info, ListPage, Nearby, OfflineEntry, ReaderApi, RemoteDocument, Root, SearchHit, SearchResults } from './api'
-import { forgetComputer, isAway, knownInfos, placeKey, recentFiles, rememberInfo, rememberRecent, type Recent } from './memory'
+import { forgetComputer, forgetRecent, isAway, knownInfos, placeKey, recentFiles, rememberInfo, rememberRecent, type Recent } from './memory'
 
 /**
  * Mino Reader's state (T144, T146, T148): the paired computers and whether each answers now, the Macs on the
@@ -309,12 +309,14 @@ export function useReader(api: ReaderApi) {
 
   async function deleteCopies(entries: OfflineEntry[]) {
     try {
-      await api.offlineDelete(entries.map(({ id, root, path }) => ({ id, root, path })))
+      const places = entries.map(({ id, root, path }) => ({ id, root, path }))
+      await api.offlineDelete(places)
+      setRecent(forgetRecent(places))
       await loadOffline()
     } catch (reason) { setError(String(reason)) }
   }
   async function clearCopies() {
-    try { await api.offlineClear(); await loadOffline() } catch (reason) { setError(String(reason)) }
+    try { await api.offlineClear(); setRecent(forgetRecent(null)); await loadOffline() } catch (reason) { setError(String(reason)) }
   }
 
   const currentTree = screen.kind === 'folder' && tree?.key === screenKey ? tree : null

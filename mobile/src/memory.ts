@@ -14,6 +14,7 @@ export type Position = number | PdfPosition
 const RECENT_KEY = 'mino-reader-recent'
 const POSITIONS_KEY = 'mino-reader-positions'
 const INFOS_KEY = 'mino-reader-infos'
+const FOLDS_KEY = 'mino-reader-folds'
 export const MAX_RECENT = 20
 export const MAX_POSITIONS = 300
 
@@ -46,6 +47,17 @@ export function recentFiles(): Recent[] {
 export function rememberRecent(file: Recent): Recent[] {
   const key = placeKey(file.id, file.root.id, file.path)
   const next = [file, ...recentFiles().filter((other) => placeKey(other.id, other.root.id, other.path) !== key)].slice(0, MAX_RECENT)
+  store(RECENT_KEY, next)
+  return next
+}
+
+/**
+ * Drops files from the recent list when their offline copies are deleted (all of them when `places` is null): the
+ * list is part of what the phone keeps of them, so deleting the copies leaves no trace of those files.
+ */
+export function forgetRecent(places: { id: string; root: string; path: string }[] | null): Recent[] {
+  const gone = places && new Set(places.map((place) => placeKey(place.id, place.root, place.path)))
+  const next = gone ? recentFiles().filter((file) => !gone.has(placeKey(file.id, file.root.id, file.path))) : []
   store(RECENT_KEY, next)
   return next
 }
@@ -92,3 +104,7 @@ export function forgetComputer(id: string): Recent[] {
   store(INFOS_KEY, infos)
   return recent
 }
+
+/** Which lists of the home screen are unfolded (the documents open in Mino, the files read lately); all folded at first. */
+export function isUnfolded(name: string): boolean { const folds = load(FOLDS_KEY); return isObject(folds) && folds[name] === true }
+export function setUnfolded(name: string, open: boolean) { const folds = load(FOLDS_KEY); store(FOLDS_KEY, { ...(isObject(folds) ? folds : {}), [name]: open }) }

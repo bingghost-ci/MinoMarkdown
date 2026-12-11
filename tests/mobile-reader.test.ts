@@ -26,7 +26,7 @@ beforeAll(() => {
  * Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. `state.away` makes
  * the Mac unreachable, with the copies of what was read before; `change()` answers the pending `watch`.
  */
-function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { root: string; path: string }[] } = {}) {
+function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { root: string; path: string }[]; modified?: Record<string, number> } = {}) {
   const computers: ComputerView[] = options.paired ? [{ id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:47615' }] : []
   const calls: string[] = []
   const tree: Record<string, ListPage[]> = {
@@ -60,7 +60,10 @@ function fakeApi(options: { failInfo?: string; paired?: boolean; openFiles?: { r
         if (failInfo) throw failInfo
         return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }], openFiles: options.openFiles } as T
       }
-      if (operation === 'list') return tree[body.path as string][(body.offset as number) === 0 ? 0 : 1] as T
+      if (operation === 'list') {
+        const page = tree[body.path as string][(body.offset as number) === 0 ? 0 : 1]
+        return { ...page, entries: page.entries.map((entry) => ({ ...entry, modified: options.modified?.[entry.name] })) } as T
+      }
       if (operation === 'file') {
         const document: RemoteDocument = { kind: 'markdown', size: 5, revision: `r${state.version}`, text: `# ${body.path} v${state.version}\n\n## 第二节\n\n![图](pic%20one.png)\n\n![缺](gone.png)` }
         copies.set(`${id}|${body.root}|${body.path}`, { id, computer: label?.computer ?? '', root: body.root as string, rootName: label?.rootName ?? '', path: body.path as string, saved: 1_765_400_000 + copies.size, size: 2048, document })
@@ -88,11 +91,12 @@ let root: Root | null = null
 let host: HTMLElement | null = null
 afterEach(() => { act(() => root?.unmount()); host?.remove(); root = null; host = null; window.history.replaceState(null, ''); stored.clear() })
 
-async function show(api: ReaderApi) {
+/** `syncAfterMs`: when the copy of whole folders starts; off unless a test is about it. */
+async function show(api: ReaderApi, syncAfterMs = Infinity) {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => { root!.render(createElement(ReaderApp, { api })) })
+  await act(async () => { root!.render(createElement(ReaderApp, { api, syncAfterMs })) })
   return host
 }
 const button = (page: HTMLElement, text: string) => [...page.querySelectorAll('button')].find((item) => item.textContent?.includes(text))!
@@ -248,6 +252,10 @@ describe('Mino Reader', () => {
     await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await goBack()
+    // The files read lately are folded under one line until unfolded; the phone remembers it.
+    expect(page.textContent).toContain('最近阅读')
+    expect(button(page, 'a.md书房的 Mac › Notes')).toBeUndefined()
+    await click(button(page, '最近阅读'))
     expect(button(page, 'a.md书房的 Mac › Notes')).toBeTruthy()
 
     // The Mac is away: the copy read before is shown, with no banner (the reader knows).
@@ -316,6 +324,7 @@ describe('Mino Reader', () => {
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
     expect(calls.at(-1)).toBe('delete 笔记/c.md')
     await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(3))
+    expect(recentFiles().map((file) => file.path)).toEqual(['b.md', 'a.md'])
 
     // Several, chosen one by one.
     await click(button(page, '选择'))
@@ -346,10 +355,13 @@ describe('Mino Reader', () => {
     await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     await click(button(page, '全部删除'))
-    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档？')
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档和最近阅读记录？')
     await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
     expect(calls.at(-1)).toBe('clear')
     await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
+    // The files read lately went with their copies.
+    await goBack()
+    expect(page.textContent).not.toContain('最近阅读')
   })
 
   it('asks for the password again when the Mac removed the phone, and lets an address be typed', async () => {
@@ -376,6 +388,10 @@ describe('Mino Reader', () => {
     await vi.waitFor(() => expect(page.textContent).toContain('在 Mino 里打开着的文档'))
     // They are fetched ahead, with no tap, so they open at once and stay readable when the Mac is away.
     await vi.waitFor(() => expect(calls).toEqual(expect.arrayContaining(['file {"root":"root-1","path":"笔记/c.md"}', 'file {"root":"root-1","path":"a.md"}'])), { timeout: 15000 })
+    // Folded under one line with their number, until unfolded.
+    expect(page.querySelector('.open-files')).toBeNull()
+    expect(button(page, '在 Mino 里打开着的文档').textContent).toContain('2')
+    await click(button(page, '在 Mino 里打开着的文档'))
     expect([...page.querySelectorAll('.open-files strong')].map((item) => item.textContent)).toEqual(['c.md', 'a.md'])
     expect(page.querySelector('.open-files small')?.textContent).toBe('Notes › 笔记')
     await click(button(page, 'c.mdNotes › 笔记'))
@@ -385,6 +401,29 @@ describe('Mino Reader', () => {
     await vi.waitFor(() => expect(shownPage()).toContain('a.md v1</h1>'), { timeout: 15000 })
     await goBack()
     expect(page.textContent).toContain('在 Mino 里打开着的文档')
+  })
+
+  it('copies the shared folders to the phone in the background, fetching only what is missing or changed on the Mac', async () => {
+    // a.md and b.md were read before; a.md changed on the Mac since, b.md did not.
+    const { api, calls } = fakeApi({ paired: true, modified: { 'a.md': 1_765_500_000, 'b.md': 1_700_000_000 } })
+    await api.request('mac-1', 'file', { root: 'root-1', path: 'a.md' })
+    await api.request('mac-1', 'file', { root: 'root-1', path: 'b.md' })
+    calls.length = 0
+    const page = await show(api, 0)
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toContain('正在保存到手机'))
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toBe('已连接'), { timeout: 15000 })
+    const files = calls.filter((call) => call.startsWith('file '))
+    expect(files).toEqual(['file {"root":"root-1","path":"a.md"}', 'file {"root":"root-1","path":"笔记/c.md"}', 'file {"root":"root-1","path":"笔记/d.md"}'])
+    // Every page of every folder was listed, so the whole tree is kept too; images came with the documents.
+    expect(calls).toEqual(expect.arrayContaining(['list {"root":"root-1","path":"","offset":0}', 'list {"root":"root-1","path":"","offset":2}', 'list {"root":"root-1","path":"笔记","offset":0}', 'image mac-1 root-1 笔记/d.md pic one.png 笔记/d.md']))
+    expect(await api.offlineList()).toHaveLength(4)
+  })
+
+  it('stops copying whole folders at half of what the phone keeps', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { SYNC_BUDGET_BYTES } = await import('../mobile/src/prefetch')
+    const limit = /pub const LIMIT_BYTES: u64 = ([\d* ]+);/.exec(readFileSync('mobile/src-tauri/src/offline.rs', 'utf8'))![1]
+    expect(SYNC_BUDGET_BYTES * 2).toBe(limit.split('*').reduce((product, factor) => product * Number(factor.trim()), 1))
   })
 
   it('keeps looking on the home screen: a Mac that turns phone viewing on later shows up with no tap', async () => {

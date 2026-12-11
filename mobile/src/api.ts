@@ -9,7 +9,8 @@ export type ComputerView = { id: string; name: string; address: string | null }
 export type Nearby = { id: string; name: string; address: string; paired: boolean }
 /** `open`: shared because it is open in a Mino window now. */
 export type Root = { id: string; name: string; open?: boolean }
-export type Entry = { name: string; directory: boolean }
+/** `modified`: a file's modification time on the Mac, in seconds since 1970 (absent for a folder, or from an older Mino). */
+export type Entry = { name: string; directory: boolean; modified?: number }
 export type ListPage = { entries: Entry[]; nextOffset: number | null }
 /** `openFiles`: the documents open in Mino's windows that lie in one of `roots` (T148). */
 export type OpenFile = { root: string; path: string }

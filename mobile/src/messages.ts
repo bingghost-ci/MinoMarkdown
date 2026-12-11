@@ -51,7 +51,8 @@ const words: Record<string, string> = {
   '这台电脑还没有共享文件夹：在电脑的 Mino 里打开一个文件夹，或在“手机查看”里添加。': 'This computer shares no folders yet: open a folder in Mino on the computer, or add one in Phone Viewing.',
   '在 Mino 里打开着': 'Open in Mino',
   '在 Mino 里打开着的文档': 'Documents Open in Mino',
-  '文件夹': 'Folders',
+  '正在保存到手机': 'Saving to the phone',
+  '{n} 篇': '{n} documents',
   '最近阅读': 'Recently Read',
   '附近的电脑': 'Computers Nearby',
   '重新查找': 'Look Again',
@@ -115,7 +116,7 @@ const words: Record<string, string> = {
   '取消': 'Cancel',
   '删除所选（{n}）': 'Delete Selected ({n})',
   '还没有离线文档。读过的文档会自动保存在手机上，电脑不在时也能读。': 'No offline documents yet. Every document you read is kept on the phone, to read while the computer is away.',
-  '删除手机上的全部离线文档？电脑上的文件不受影响。': 'Delete all offline documents on this phone? The files on the computer stay as they are.',
+  '删除手机上的全部离线文档和最近阅读记录？电脑上的文件不受影响。': 'Delete all offline documents and the recently read list on this phone? The files on the computer stay as they are.',
   '删除“{name}”的离线副本？电脑上的文件不受影响。': 'Delete the offline copy of “{name}”? The file on the computer stays as it is.',
   '删除这 {n} 篇离线文档？电脑上的文件不受影响。': 'Delete these {n} offline documents? The files on the computer stay as they are.',
 }

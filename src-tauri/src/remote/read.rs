@@ -57,7 +57,8 @@ pub fn list(root: &Path, path: &str, offset: usize) -> Result<ListPage, String> 
             libc::S_IFREG if crate::workspace::is_document(Path::new(text)) => false,
             _ => continue,
         };
-        children.push(Entry { name: text.to_owned(), directory });
+        let modified = (!directory).then(|| u64::try_from(stat.st_mtime).unwrap_or(0));
+        children.push(Entry { name: text.to_owned(), directory, modified });
     }
     children.sort_by_cached_key(|entry| crate::workspace::listing_order(&entry.name, entry.directory));
     let total = children.len();

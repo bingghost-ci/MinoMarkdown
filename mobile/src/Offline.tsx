@@ -64,7 +64,7 @@ export function OfflineView({ reader }: { reader: Reader }) {
     </>}
     {confirm && <div className="sheet-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setConfirm(null) }}>
       <section className="sheet confirm" role="alertdialog" aria-label={t('删除')}>
-        <p>{'all' in confirm ? t('删除手机上的全部离线文档？电脑上的文件不受影响。')
+        <p>{'all' in confirm ? t('删除手机上的全部离线文档和最近阅读记录？电脑上的文件不受影响。')
           : confirm.entries.length === 1 ? t('删除“{name}”的离线副本？电脑上的文件不受影响。').replace('{name}', nameOf(confirm.entries[0].path))
           : t('删除这 {n} 篇离线文档？电脑上的文件不受影响。').replace('{n}', String(confirm.entries.length))}</p>
         <div className="row"><button type="button" onClick={() => setConfirm(null)}>{t('取消')}</button><button type="button" className="danger-fill" onClick={() => void confirmed()}>{t('删除')}</button></div>
