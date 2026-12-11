@@ -2,16 +2,15 @@
 //! share one folder with the emulator or a phone while developing. Only debug builds contain it and nothing in the
 //! app calls it; it is started by `cargo run --example remote_dev_server`.
 //!
-//! The pairing dialog becomes a question in the terminal (answer `y` or `n`), or `--yes` answers yes to every
-//! pairing, which only makes sense on a test folder. The certificate's key is kept in the state folder instead of
-//! the keychain, so the development server never touches the user's keychain or the app's own records.
+//! Phones pair with the password given by `--password` (`mino` when none is given), which only makes sense on a
+//! test folder. The certificate's key is kept in the state folder instead of the keychain, so the development
+//! server never touches the user's keychain or the app's own records.
 
 use super::{network, server::{Hooks, Remote, Server}, shares::RemoteRecord, tls::Identity};
 use crate::keychain::SecretStore;
-use mino_remote_protocol::{Pairing, PROTOCOL_VERSION};
-use std::{collections::BTreeMap, io::BufRead, net::{IpAddr, Ipv4Addr}, path::{Path, PathBuf}, sync::{mpsc, Arc, Mutex}, time::Duration};
+use std::{collections::BTreeMap, io::BufRead, net::{IpAddr, Ipv4Addr}, path::{Path, PathBuf}, sync::Arc};
 
-const USAGE: &str = "usage: remote_dev_server <folder> [--state <dir>] [--port <n>] [--loopback] [--yes]";
+const USAGE: &str = "usage: remote_dev_server <folder> [--state <dir>] [--port <n>] [--loopback] [--password <text>]";
 
 /// Secrets in a JSON file of the state folder, for the development server only.
 struct FileStore(PathBuf);
@@ -28,18 +27,18 @@ impl SecretStore for FileStore {
     fn delete(&self, account: &str) -> Result<(), String> { let mut all = self.all(); all.remove(account); self.write(&all) }
 }
 
-struct Options { folder: PathBuf, state: PathBuf, port: u16, loopback: bool, yes: bool }
+struct Options { folder: PathBuf, state: PathBuf, port: u16, loopback: bool, password: String }
 
 fn options(args: &[String]) -> Result<Options, String> {
     let mut rest = args.iter();
     let folder = PathBuf::from(rest.next().ok_or(USAGE)?);
-    let mut options = Options { folder, state: std::env::temp_dir().join("mino-remote-dev"), port: 0, loopback: false, yes: false };
+    let mut options = Options { folder, state: std::env::temp_dir().join("mino-remote-dev"), port: 0, loopback: false, password: "mino".into() };
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--state" => options.state = PathBuf::from(rest.next().ok_or(USAGE)?),
             "--port" => options.port = rest.next().and_then(|port| port.parse().ok()).ok_or(USAGE)?,
             "--loopback" => options.loopback = true,
-            "--yes" => options.yes = true,
+            "--password" => options.password = rest.next().ok_or(USAGE)?.clone(),
             _ => return Err(USAGE.into()),
         }
     }
@@ -50,14 +49,6 @@ fn options(args: &[String]) -> Result<Options, String> {
 fn dist_asset(path: &str) -> Option<Vec<u8>> {
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
     std::fs::read(dist.join(path.trim_start_matches('/'))).ok()
-}
-
-/// Writes the pairing text where scripts can read it, and prints it.
-fn show_pairing(remote: &Remote, server: &Server, fingerprint: &str, state: &Path) {
-    let code = remote.open_pairing();
-    let text = Pairing { protocol: PROTOCOL_VERSION, name: network::computer_name(), addresses: server.addresses.iter().map(IpAddr::to_string).collect(), port: server.port, fingerprint: fingerprint.into(), code: code.clone() }.encode();
-    let _ = std::fs::write(state.join("pairing.txt"), &text);
-    println!("pairing code {code} (valid two minutes, `p` for a new one)\n{text}");
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -72,23 +63,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
     record.shares.retain(|share| share.path == folder);
     let root = record.add(&folder)?;
     let (identity, _) = Identity::load_or_create(&mut record, &FileStore(state.join("secrets.json")))?;
+    record.password = Some(super::pairing::Password::new(&options.password).ok_or("the password must be 4 to 64 characters")?);
+    // Only the folder named is shared: no window is open here.
+    record.share_open = false;
     record.save(&record_path)?;
 
-    let pending: Arc<Mutex<Option<mpsc::Sender<bool>>>> = Arc::default();
-    let asking = pending.clone();
-    let yes = options.yes;
     let hooks = Hooks {
-        approve: Box::new(move |device| {
-            if yes { println!("pairing “{device}”: allowed (--yes)"); return true; }
-            let (answer, answered) = mpsc::channel();
-            if let Ok(mut slot) = asking.lock() { *slot = Some(answer); }
-            println!("“{device}” wants to pair. Allow? [y/n]");
-            answered.recv_timeout(super::pairing::CODE_LIFETIME).unwrap_or(false)
-        }),
+        open_folders: Box::new(Vec::new),
         reading: Box::new(crate::settings::default_reading),
         assets: Box::new(dist_asset),
         seen: Box::new(|_| {}),
-        paired: Box::new(|| {}),
+        paired: Box::new(|| println!("a phone paired")),
     };
     let remote = Arc::new(Remote::new(record_path, record, network::computer_name(), hooks));
     let mut addresses = network::local_addresses();
@@ -99,22 +84,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let server = Server::start(remote.clone(), identity.server_config()?, &addresses, options.port).await.map_err(|error| error.to_string())?;
         let _advertisement = network::advertise(server.port, &remote.record().computer_id).ok();
         println!("sharing “{}” ({}) on {:?} port {}\nfingerprint {}", root.name, root.id, server.addresses, server.port, identity.fingerprint());
-        show_pairing(&remote, &server, &identity.fingerprint(), &state);
-        let (lines, input) = mpsc::channel::<String>();
+        println!("pair with the password “{}” · q: quit", options.password);
+        let (lines, mut input) = tokio::sync::mpsc::unbounded_channel::<String>();
         std::thread::spawn(move || { for line in std::io::stdin().lock().lines().map_while(Result::ok) { if lines.send(line).is_err() { break; } } });
-        loop {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let Ok(line) = input.try_recv() else { continue };
-            match line.trim() {
-                "q" => break,
-                "p" => show_pairing(&remote, &server, &identity.fingerprint(), &state),
-                answer @ ("y" | "n") => match pending.lock().ok().and_then(|mut slot| slot.take()) {
-                    Some(sender) => { let _ = sender.send(answer == "y"); }
-                    None => println!("nothing to answer"),
-                },
-                _ => println!("p: new pairing code · y/n: answer a pairing · q: quit"),
-            }
-        }
+        // Runs until `q`, or for good when stdin is closed or never sends anything.
+        while let Some(line) = input.recv().await { if line.trim() == "q" { break; } }
+        if input.is_closed() { std::future::pending::<()>().await; }
         Ok::<(), String>(())
     })
 }

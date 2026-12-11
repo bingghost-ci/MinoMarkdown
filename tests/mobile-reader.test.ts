@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ReaderApp } from '../mobile/src/App'
-import type { ComputerView, ListPage, ReaderApi, RemoteDocument } from '../mobile/src/api'
+import type { ComputerView, Label, ListPage, OfflineEntry, ReaderApi, RemoteDocument } from '../mobile/src/api'
 import { messageFor } from '../mobile/src/messages'
 import { imageRequest, sniffImage } from '../mobile/src/page'
 import { readingSettingsFor, validLook } from '../mobile/src/look'
@@ -26,56 +26,60 @@ beforeAll(() => {
  * Stands in for `reader.rs` and a Mac sharing one folder with a subfolder and two pages of files. `state.away` makes
  * the Mac unreachable, with the copies of what was read before; `change()` answers the pending `watch`.
  */
-function fakeApi(options: { scan?: string | null; failInfo?: string } = {}) {
-  const computers: ComputerView[] = []
+function fakeApi(options: { failInfo?: string; paired?: boolean } = {}) {
+  const computers: ComputerView[] = options.paired ? [{ id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:47615' }] : []
   const calls: string[] = []
   const tree: Record<string, ListPage[]> = {
     '': [{ entries: [{ name: '笔记', directory: true }, { name: 'a.md', directory: false }], nextOffset: 2 }, { entries: [{ name: 'b.md', directory: false }], nextOffset: null }],
-    '笔记': [{ entries: [{ name: 'c.md', directory: false }], nextOffset: null }],
+    '笔记': [{ entries: [{ name: 'c.md', directory: false }, { name: 'd.md', directory: false }], nextOffset: null }],
   }
   let failInfo = options.failInfo ?? null
   const state = { away: false, version: 1 }
-  const copies = new Map<string, RemoteDocument>()
+  const copies = new Map<string, OfflineEntry & { document: RemoteDocument }>()
   let watching: ((changed: unknown[]) => void)[] = []
   const change = () => { state.version += 1; const pending = watching; watching = []; pending.forEach((answer) => answer([{}])) }
   const api: ReaderApi = {
     async computers() { return computers.map((computer) => ({ ...computer })) },
-    async pair(text) {
-      calls.push(`pair ${text}`)
-      if (!text.startsWith('mino-reader:')) throw 'INVALID_PAIRING'
-      const computer = { id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:53847' }
-      computers.push(computer)
+    async nearby() { return [{ id: 'mac-1', name: '书房的 Mac', address: '192.168.1.160:47615', paired: computers.length > 0 }, { id: 'mac-2', name: '客厅的 Mac', address: '192.168.1.9:47615', paired: false }] },
+    async pair(address, password) {
+      calls.push(`pair ${address} ${password}`)
+      if (password !== '书房 1234') throw 'WRONG_PASSWORD'
+      const computer = { id: 'mac-1', name: '书房的 Mac', address }
+      computers.splice(0, computers.length, computer)
+      failInfo = null
       return computer
     },
     async forget(id) { calls.push(`forget ${id}`); computers.splice(computers.findIndex((computer) => computer.id === id), 1) },
     async setAddress(id, address) { calls.push(`address ${id} ${address}`); failInfo = null; return computers[0] },
-    async request<T>(id: string, operation: string, body: Record<string, unknown>): Promise<T> {
+    async request<T>(id: string, operation: string, body: Record<string, unknown>, label?: Label): Promise<T> {
       calls.push(`${operation} ${JSON.stringify(body)}`)
       if (state.away) throw 'UNREACHABLE'
       if (operation === 'watch') return new Promise((answer) => { watching.push((changed) => answer({ changed } as T)) })
       if (operation === 'search') return { hits: [{ path: 'b.md', name: 'b.md', line: 3, snippet: '找到的一行', occurrence: 0 }, { path: '笔记/c.md', name: 'c.md', line: 1, snippet: '另一行', occurrence: 0 }], truncated: false, skipped: 0 } as T
       if (operation === 'info') {
         if (failInfo) throw failInfo
-        return { name: '书房的 Mac', protocol: 1, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes' }] } as T
+        return { name: '书房的 Mac', protocol: 2, computerId: id, reading: {}, roots: [{ id: 'root-1', name: 'Notes', open: true }] } as T
       }
       if (operation === 'list') return tree[body.path as string][(body.offset as number) === 0 ? 0 : 1] as T
       if (operation === 'file') {
         const document: RemoteDocument = { kind: 'markdown', size: 5, revision: `r${state.version}`, text: `# ${body.path} v${state.version}\n\n## 第二节\n\n![图](pic%20one.png)\n\n![缺](gone.png)` }
-        copies.set(`${id}|${body.root}|${body.path}`, document)
+        copies.set(`${id}|${body.root}|${body.path}`, { id, computer: label?.computer ?? '', root: body.root as string, rootName: label?.rootName ?? '', path: body.path as string, saved: 1_765_400_000 + copies.size, size: 2048, document })
         return document as T
       }
       throw 'INVALID_REQUEST'
     },
-    async image(id, root, document, reference) {
-      calls.push(`image ${id} ${root} ${document} ${reference}`)
+    async image(id, root, document, reference, owner) {
+      calls.push(`image ${id} ${root} ${document} ${reference} ${owner}`)
       if (reference === 'gone.png') throw 'NOT_FOUND'
       return PNG
     },
     async range() { throw 'INVALID_RANGE' },
     // No font comes from the Mac in these tests: the page then uses the system's fonts.
     async asset() { throw 'NOT_FOUND' },
-    async scan() { return options.scan === undefined ? 'mino-reader:{}' : options.scan },
-    async offline(id, root, path) { const document = copies.get(`${id}|${root}|${path}`); return document ? { saved: 1_765_400_000, document } : null },
+    async offline(id, root, path) { const copy = copies.get(`${id}|${root}|${path}`); return copy ? { saved: copy.saved, document: copy.document } : null },
+    async offlineList() { return [...copies.values()].map(({ document: _document, ...entry }) => entry).sort((a, b) => b.saved - a.saved) },
+    async offlineDelete(places) { calls.push(`delete ${places.map((place) => place.path).join(',')}`); places.forEach((place) => copies.delete(`${place.id}|${place.root}|${place.path}`)) },
+    async offlineClear() { calls.push('clear'); copies.clear() },
   }
   return { api, calls, computers, state, change }
 }
@@ -93,6 +97,12 @@ async function show(api: ReaderApi) {
 }
 const button = (page: HTMLElement, text: string) => [...page.querySelectorAll('button')].find((item) => item.textContent?.includes(text))!
 const click = async (element: HTMLElement) => { await act(async () => { element.click() }) }
+async function type(input: HTMLInputElement, text: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
 /** The phone's back gesture: the page's history goes back and `popstate` arrives. */
 async function goBack() { await act(async () => { window.history.back(); await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true })) }) }
 
@@ -156,62 +166,92 @@ describe('Mino Reader reading page', () => {
 })
 
 describe('Mino Reader', () => {
-  it('pairs from a scanned code, then walks shared folders, pages and files, and back', async () => {
+  const frameOf = (page: HTMLElement) => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
+  const names = (page: HTMLElement) => [...page.querySelectorAll('.tree .name')].map((item) => item.textContent)
+
+  it('finds a Mac nearby, connects with its password, then opens a shared folder as a tree and reads a file', async () => {
     const { api, calls } = fakeApi()
     const page = await show(api)
-    await click(button(page, '扫码连接电脑'))
-    expect(calls[0]).toBe('pair mino-reader:{}')
-    expect(page.querySelector('.bar h1')?.textContent).toBe('书房的 Mac')
+    expect(page.textContent).toContain('附近的电脑')
+    await vi.waitFor(() => expect(page.textContent).toContain('客厅的 Mac'))
+    await click(button(page, '书房的 Mac'))
+    const password = page.querySelector<HTMLInputElement>('.sheet.connect input')!
+    expect(password.type).toBe('password')
+    await type(password, '错的密码')
+    await click(page.querySelector<HTMLElement>('.sheet.connect button[type="submit"]')!)
+    expect(page.querySelector('[role="alert"]')?.textContent).toContain('密码不对')
+    await type(password, '书房 1234')
+    await click(page.querySelector<HTMLElement>('.sheet.connect button[type="submit"]')!)
+    expect(calls).toContain('pair 192.168.1.160:47615 书房 1234')
+    expect(page.querySelector('.sheet.connect')).toBeNull()
+    // Connected: the computer is listed with its folders, the one open in Mino marked as such.
+    expect(page.querySelector('.computer strong')?.textContent).toBe('书房的 Mac')
+    expect(page.querySelector('.computer .reach')?.textContent).toBe('已连接')
+    expect(button(page, 'Notes').textContent).toContain('在 Mino 里打开着')
+    expect(page.textContent).not.toContain('书房的 Mac192.168.1.160')
+
     await click(button(page, 'Notes'))
-    expect([...page.querySelectorAll('.list strong')].map((item) => item.textContent)).toEqual(['笔记', 'a.md'])
+    expect(names(page)).toEqual(['笔记', 'a.md'])
     await click(button(page, '加载更多'))
-    expect([...page.querySelectorAll('.list strong')].map((item) => item.textContent)).toEqual(['笔记', 'a.md', 'b.md'])
+    expect(names(page)).toEqual(['笔记', 'a.md', 'b.md'])
+    // A folder opens in place, under its name; closing it hides its files again.
     await click(button(page, '笔记'))
     expect(calls.at(-1)).toBe('list {"root":"root-1","path":"笔记","offset":0}')
+    expect(names(page)).toEqual(['笔记', 'c.md', 'd.md', 'a.md', 'b.md'])
+    await click(button(page, '笔记'))
+    expect(names(page)).toEqual(['笔记', 'a.md', 'b.md'])
+    await click(button(page, '笔记'))
+    expect(calls.filter((call) => call.startsWith('list {"root":"root-1","path":"笔记"'))).toHaveLength(1)
+
     await click(button(page, 'c.md'))
     // The page is the desktop's exported page: the image the Mac gave is inside it, the missing one is left out.
-    const frame = () => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
-    expect(calls).toContain('image mac-1 root-1 笔记/c.md pic one.png')
-    expect(frame()!.getAttribute('srcdoc')).toContain('src="data:image/png;base64,')
-    expect(frame()!.getAttribute('srcdoc')).not.toContain('gone.png')
-    expect(frame()!.getAttribute('sandbox')).toBe('allow-same-origin')
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
+    expect(calls).toContain('image mac-1 root-1 笔记/c.md pic one.png 笔记/c.md')
+    expect(frameOf(page)!.getAttribute('srcdoc')).toContain('src="data:image/png;base64,')
+    expect(frameOf(page)!.getAttribute('srcdoc')).not.toContain('gone.png')
+    expect(frameOf(page)!.getAttribute('sandbox')).toBe('allow-same-origin')
+    expect(calls).toContain('file {"root":"root-1","path":"笔记/c.md"}')
 
-    // The “阿” panel: night is the phone's own choice, kept for the next start, and the page is drawn again.
+    // The next file in the folder, from the bottom bar; back still goes to the tree, as it was left.
+    await click(page.querySelector<HTMLElement>('.sibling.is-next')!)
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/d.md v1</h1>'), { timeout: 15000 })
+    expect(page.querySelector<HTMLButtonElement>('.sibling.is-next')!.disabled).toBe(true)
+
+    // The “阿” panel: night and wider lines are the phone's own choice, kept for the next start.
     await click(page.querySelector<HTMLElement>('.tool.look')!)
     await click(button(page, '夜间'))
-    expect(JSON.parse(window.localStorage.getItem('mino-reader-look')!)).toEqual({ theme: 'dark' })
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('color-scheme:dark'), { timeout: 15000 })
+    await click(button(page, '宽松'))
+    expect(JSON.parse(window.localStorage.getItem('mino-reader-look')!)).toEqual({ theme: 'dark', editorLineHeight: 'relaxed' })
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('color-scheme:dark'), { timeout: 15000 })
     await click(button(page, '恢复电脑上的设置'))
     expect(window.localStorage.getItem('mino-reader-look')).toBe('{}')
+    // The back gesture closes the panel first and stays on the file.
+    await goBack()
+    expect(page.querySelector('.sheet')).toBeNull()
+    expect(frameOf(page)).not.toBeNull()
 
     await goBack()
-    expect(page.querySelector('.bar h1')?.textContent).toBe('笔记')
-    await goBack()
-    await goBack()
-    expect(page.querySelector('.bar h1')?.textContent).toBe('书房的 Mac')
-    await goBack()
-    expect(page.textContent).toContain('我的电脑')
-  })
-
-  it('reads an offline copy from the recent list, says when the file changed, and searches a folder', async () => {
-    const { api, calls, state, change } = fakeApi()
-    const page = await show(api)
-    const frame = () => page.querySelector<HTMLIFrameElement>('iframe.reading-frame')
-    await click(button(page, '扫码连接电脑'))
-    await click(button(page, 'Notes'))
-    await click(button(page, 'a.md'))
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
-    await goBack()
-    await goBack()
+    expect(names(page)).toEqual(['笔记', 'c.md', 'd.md', 'a.md', 'b.md'])
     await goBack()
     expect(page.textContent).toContain('最近阅读')
-    expect(page.querySelector('.list small')?.textContent).toBe('书房的 Mac › Notes')
+  })
+
+  it('connects by itself to a computer paired before, reads an offline copy while it is away, and says when a file changed', async () => {
+    const { api, calls, state, change } = fakeApi({ paired: true })
+    const page = await show(api)
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toBe('已连接'))
+    expect(calls[0]).toBe('info {}')
+    await click(button(page, 'Notes'))
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await goBack()
+    await goBack()
+    expect(button(page, 'a.md书房的 Mac › Notes')).toBeTruthy()
 
     // The Mac is away: the copy read before is shown, marked as such, and nothing is watched.
     state.away = true
-    await click(button(page, 'a.md'))
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await click(button(page, 'a.md书房的 Mac › Notes'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
     expect(page.querySelector('.notice')?.textContent).toContain('离线副本，可能不是最新')
 
     // Back again: the file is read from the Mac and watched; a change there offers a refresh.
@@ -221,59 +261,121 @@ describe('Mino Reader', () => {
     expect(page.querySelector('.notice')).toBeNull()
     await act(async () => { change() })
     await click(button(page, '文件已更新，点此刷新'))
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('a.md v2</h1>'), { timeout: 15000 })
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v2</h1>'), { timeout: 15000 })
     expect(page.querySelector('.notice')).toBeNull()
+  })
 
-    // The search runs on the Mac; in a subfolder only what is inside it is listed.
-    await goBack()
-    await click(button(page, '上次连接'))
+  it('searches a shared folder on the Mac, and keeps the results on the way back', async () => {
+    const { api, calls } = fakeApi({ paired: true })
+    const page = await show(api)
+    await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
     await click(button(page, 'Notes'))
-    await click(button(page, '笔记'))
     await click(page.querySelector<HTMLElement>('.bar .tool')!)
-    const input = page.querySelector<HTMLInputElement>('.search input')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '一行')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await type(page.querySelector<HTMLInputElement>('.search input')!, '一行')
     await click(page.querySelector<HTMLElement>('.search button')!)
     expect(calls).toContain('search {"root":"root-1","query":"一行"}')
-    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['c.md'])
+    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['b.md', 'c.md'])
     await click(button(page, 'c.md'))
-    await vi.waitFor(() => expect(frame()?.getAttribute('srcdoc')).toContain('笔记/c.md v2</h1>'), { timeout: 15000 })
-    // Back on the folder, the results are still there.
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('笔记/c.md v1</h1>'), { timeout: 15000 })
     await goBack()
-    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['c.md'])
+    expect([...page.querySelectorAll('.hits strong')].map((item) => item.textContent)).toEqual(['b.md', 'c.md'])
   })
 
-  it('says what to do when the code is not Mino’s, and lets an address be typed when the Mac cannot be reached', async () => {
-    const { api, calls, computers } = fakeApi({ scan: 'https://example.com', failInfo: 'UNREACHABLE' })
-    computers.push({ id: 'mac-1', name: '书房的 Mac', address: null })
+  it('lists the documents kept on the phone, and deletes one, several, or all of them', async () => {
+    const { api, calls } = fakeApi({ paired: true })
     const page = await show(api)
-    await click(button(page, '扫码连接电脑'))
-    expect(page.querySelector('[role="alert"]')?.textContent).toContain('这不是 Mino 的配对二维码')
+    await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
+    await click(button(page, 'Notes'))
+    for (const name of ['a.md', 'b.md']) {
+      if (name === 'b.md') await click(button(page, '加载更多'))
+      await click(button(page, name))
+      await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain(`${name} v1</h1>`), { timeout: 15000 })
+      await goBack()
+    }
+    await click(button(page, '笔记'))
+    await click(button(page, 'c.md'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('c.md v1</h1>'), { timeout: 15000 })
+    await goBack()
+    await goBack()
 
-    await click(button(page, '×'))
-    expect(page.querySelector('[role="alert"]')).toBeNull()
-    await click(button(page, '书房的 Mac'))
-    expect(page.querySelector('[role="alert"]')?.textContent).toContain('连不上这台电脑')
-    const input = page.querySelector<HTMLInputElement>('.address input')!
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(input, '10.0.2.2:53847')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    await click(button(page, '保存'))
-    expect(calls).toContain('address mac-1 10.0.2.2:53847')
-    expect(page.querySelector('.bar h1')?.textContent).toBe('书房的 Mac')
+    await click(page.querySelector<HTMLElement>('.home-bar .tool')!)
+    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(3))
+    expect(page.querySelector('.offline-summary')?.textContent).toContain('3 篇，共 6.0 KB')
+    expect(page.querySelector('.offline-list small')?.textContent).toBe('书房的 Mac › Notes › 笔记')
+
+    // One, with the bin beside it, after saying yes.
+    await click(page.querySelector<HTMLElement>('.offline-list .tool')!)
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除“c.md”的离线副本？')
+    await click(button(page, '取消'))
+    expect(page.querySelectorAll('.offline-list li')).toHaveLength(3)
+    await click(page.querySelector<HTMLElement>('.offline-list .tool')!)
+    await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
+    expect(calls.at(-1)).toBe('delete 笔记/c.md')
+    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(2))
+
+    // Several, chosen one by one.
+    await click(button(page, '选择'))
+    expect(button(page, '删除所选（0）').disabled).toBe(true)
+    await click(button(page, 'a.md'))
+    expect(button(page, '删除所选（1）').disabled).toBe(false)
+    await click(button(page, '全选'))
+    await click(button(page, '删除所选（2）'))
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除这 2 篇离线文档？')
+    await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
+    expect(calls.at(-1)).toBe('delete b.md,a.md')
+    await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
   })
 
-  it('a backed-out scan changes nothing, and every error code has a sentence', async () => {
-    const { api, calls } = fakeApi({ scan: null })
+  it('deletes every offline document at once, and opens a copy from the list', async () => {
+    const { api, calls, state } = fakeApi({ paired: true })
     const page = await show(api)
-    await click(button(page, '扫码连接电脑'))
-    expect(calls).toEqual([])
-    expect(page.querySelector('[role="alert"]')).toBeNull()
-    for (const code of ['UNREACHABLE', 'CERTIFICATE_MISMATCH', 'UNAUTHORIZED', 'PAIRING_DENIED', 'PAIRING_CLOSED', 'UPGRADE_DESKTOP', 'UPGRADE_MOBILE', 'CAMERA_DENIED', 'NOT_FOUND', 'OUT_OF_SCOPE']) {
+    await vi.waitFor(() => expect(button(page, 'Notes')).toBeTruthy())
+    await click(button(page, 'Notes'))
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    await goBack()
+    await goBack()
+    await click(page.querySelector<HTMLElement>('.home-bar .tool')!)
+    await vi.waitFor(() => expect(page.querySelectorAll('.offline-list li')).toHaveLength(1))
+    state.away = true
+    await click(button(page, 'a.md'))
+    await vi.waitFor(() => expect(frameOf(page)?.getAttribute('srcdoc')).toContain('a.md v1</h1>'), { timeout: 15000 })
+    expect(page.querySelector('.notice')?.textContent).toContain('离线副本')
+    await goBack()
+    await click(button(page, '全部删除'))
+    expect(page.querySelector('.sheet.confirm')?.textContent).toContain('删除手机上的全部离线文档？')
+    await click(page.querySelector<HTMLElement>('.sheet.confirm .danger-fill')!)
+    expect(calls.at(-1)).toBe('clear')
+    await vi.waitFor(() => expect(page.textContent).toContain('还没有离线文档'))
+  })
+
+  it('asks for the password again when the Mac removed the phone, and lets an address be typed', async () => {
+    const { api, calls } = fakeApi({ paired: true, failInfo: 'UNAUTHORIZED' })
+    const page = await show(api)
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toBe('电脑移除了这台手机'))
+    await click(button(page, '重新输入密码'))
+    await type(page.querySelector<HTMLInputElement>('.sheet.connect input')!, '书房 1234')
+    await click(page.querySelector<HTMLElement>('.sheet.connect button[type="submit"]')!)
+    expect(calls).toContain('pair 192.168.1.160:47615 书房 1234')
+    await vi.waitFor(() => expect(page.querySelector('.computer .reach')?.textContent).toBe('已连接'))
+
+    await type(page.querySelector<HTMLInputElement>('.more-actions input')!, '10.0.2.2')
+    await click(button(page, '改用这个地址'))
+    expect(calls).toContain('address mac-1 10.0.2.2')
+    await click(button(page, '删除这台电脑'))
+    expect(calls).toContain('forget mac-1')
+    expect(page.querySelector('.computer')).toBeNull()
+  })
+
+  it('pairs at an address typed by hand, and every error code has a sentence', async () => {
+    const { api, calls } = fakeApi()
+    const page = await show(api)
+    await type(page.querySelector<HTMLInputElement>('.manual input[type="text"]')!, '10.0.2.2')
+    await type(page.querySelector<HTMLInputElement>('.manual input[type="password"]')!, '书房 1234')
+    await click(page.querySelector<HTMLElement>('.manual button[type="submit"]')!)
+    expect(calls).toContain('pair 10.0.2.2 书房 1234')
+    await vi.waitFor(() => expect(page.querySelector('.computer strong')?.textContent).toBe('书房的 Mac'))
+    for (const code of ['UNREACHABLE', 'CERTIFICATE_MISMATCH', 'UNAUTHORIZED', 'WRONG_PASSWORD', 'PASSWORD_NOT_SET', 'UPGRADE_DESKTOP', 'UPGRADE_MOBILE', 'TOO_MANY_REQUESTS', 'INVALID_ADDRESS', 'NOT_FOUND', 'OUT_OF_SCOPE']) {
       expect(messageFor(code, 'zh')).not.toContain(code)
       expect(messageFor(code, 'en')).not.toContain(code)
     }

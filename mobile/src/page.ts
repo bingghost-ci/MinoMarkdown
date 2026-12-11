@@ -43,7 +43,7 @@ async function documentImages(api: ReaderApi, target: PageTarget, markdown: stri
     const request = imageRequest(target.path, decoded)
     if (!request || images.has(url)) return
     try {
-      const bytes = await api.image(target.id, target.root, request.document, request.reference)
+      const bytes = await api.image(target.id, target.root, request.document, request.reference, target.path)
       const mime = sniffImage(bytes)
       if (mime) images.set(url, { bytes, mime })
     } catch {

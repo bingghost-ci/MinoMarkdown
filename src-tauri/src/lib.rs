@@ -339,7 +339,7 @@ pub fn run() {
             remote::service::remote_view, remote::service::remote_indicator,
             remote::service::remote_set_enabled, remote::service::remote_set_keep_awake,
             remote::service::remote_pick_folder, remote::service::remote_share_open_folder, remote::service::remote_unshare_folder,
-            remote::service::remote_remove_device, remote::service::remote_pairing,
+            remote::service::remote_remove_device, remote::service::remote_set_password, remote::service::remote_set_share_open,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Mino")

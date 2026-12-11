@@ -7,15 +7,16 @@
 use serde::{Deserialize, Serialize};
 
 /// The version of the conversation. A side that sees another version answers `UPGRADE_DESKTOP` or `UPGRADE_MOBILE`.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 pairs with the password set on the Mac instead of a one-time code and a dialog.
+pub const PROTOCOL_VERSION: u32 = 2;
+/// The port the Mac listens on unless it is taken, so an address typed without a port reaches it.
+pub const DEFAULT_PORT: u16 = 47615;
 /// The Bonjour service type the Mac advertises.
 pub const SERVICE_TYPE: &str = "_mino._tcp";
 /// The header that carries the phone's key after pairing.
 pub const KEY_HEADER: &str = "x-mino-key";
 /// The header that carries the phone's protocol version on every request.
 pub const VERSION_HEADER: &str = "x-mino-protocol";
-/// What a pairing QR code starts with, so the scanner can tell it from any other code.
-pub const PAIRING_PREFIX: &str = "mino-reader:";
 
 /// The most a request body may hold.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -38,8 +39,9 @@ pub mod codes {
     pub const OUT_OF_SCOPE: &str = "OUT_OF_SCOPE";
     pub const NOT_FOUND: &str = "NOT_FOUND";
     pub const UNAUTHORIZED: &str = "UNAUTHORIZED";
-    pub const PAIRING_CLOSED: &str = "PAIRING_CLOSED";
-    pub const PAIRING_DENIED: &str = "PAIRING_DENIED";
+    /// The Mac has no password set, so no phone can pair.
+    pub const PASSWORD_NOT_SET: &str = "PASSWORD_NOT_SET";
+    pub const WRONG_PASSWORD: &str = "WRONG_PASSWORD";
     pub const UPGRADE_DESKTOP: &str = "UPGRADE_DESKTOP";
     pub const UPGRADE_MOBILE: &str = "UPGRADE_MOBILE";
     pub const CHANGED: &str = "CHANGED";
@@ -90,9 +92,10 @@ pub fn resolve_reference(document: &str, reference: &str) -> Option<String> {
 }
 
 /// A shared folder, as the phone sees it: an id the Mac chose, and the folder's name. Its path is never sent.
+/// `open` marks a folder shared because it is open in one of Mino's windows now, not one picked for phones.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Root { pub id: String, pub name: String }
+pub struct Root { pub id: String, pub name: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub open: bool }
 
 /// One entry of a folder listing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -159,38 +162,23 @@ pub struct WatchReply { pub changed: Vec<Watched> }
 #[serde(rename_all = "camelCase")]
 pub struct Info { pub name: String, pub protocol: u32, pub computer_id: String, pub reading: serde_json::Value, pub roots: Vec<Root> }
 
+/// A phone asks to pair with the password the user set on the Mac.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct PairRequest { pub code: String, pub device_name: String, pub device_id: String }
+pub struct PairRequest { pub password: String, pub device_name: String, pub device_id: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PairReply { pub key: String, pub computer_id: String, pub computer_name: String }
 
-/// What a pairing QR code holds: where the Mac listens, the SHA-256 of its certificate (lowercase hex), its name
-/// and the one-time pairing code.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Pairing { pub protocol: u32, pub name: String, pub addresses: Vec<String>, pub port: u16, pub fingerprint: String, pub code: String }
+/// The shortest and longest password, in characters.
+pub const MIN_PASSWORD_CHARS: usize = 4;
+pub const MAX_PASSWORD_CHARS: usize = 64;
 
-impl Pairing {
-    pub fn encode(&self) -> String { format!("{PAIRING_PREFIX}{}", serde_json::to_string(self).unwrap_or_default()) }
-
-    /// A scanned code, or `None` for any code that is not a well-formed pairing of this protocol.
-    pub fn decode(text: &str) -> Option<Self> {
-        let pairing: Self = serde_json::from_str(text.strip_prefix(PAIRING_PREFIX)?).ok()?;
-        let valid = pairing.fingerprint.len() == 64 && pairing.fingerprint.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            && valid_code(&pairing.code) && pairing.port != 0 && !pairing.addresses.is_empty() && pairing.addresses.len() <= 8
-            && pairing.addresses.iter().all(|address| address.parse::<std::net::IpAddr>().is_ok()) && !pairing.name.is_empty() && pairing.name.chars().count() <= 80;
-        valid.then_some(pairing)
-    }
+/// A password as the Mac accepts it to be set and the phone sends it: 4 to 64 characters, no control characters.
+pub fn valid_password(password: &str) -> bool {
+    (MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&password.chars().count()) && !password.chars().any(char::is_control)
 }
-
-/// The alphabet of pairing codes: no letters that are easy to mistake for one another.
-pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-pub const CODE_LENGTH: usize = 10;
-
-pub fn valid_code(code: &str) -> bool { code.len() == CODE_LENGTH && code.bytes().all(|byte| CODE_ALPHABET.contains(&byte)) }
 
 /// A device name as the Mac shows it in its dialog and its list: at most 60 characters, no control characters.
 pub fn valid_device_name(name: &str) -> bool {
@@ -202,8 +190,10 @@ pub fn valid_device_name(name: &str) -> bool {
 pub fn valid_id(id: &str) -> bool { (16..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') }
 
 /// The client's certificate check (feature `tls`): the Mac's certificate is self-signed, so no authority vouches for
-/// it; the phone trusts exactly the certificate whose SHA-256 the pairing code carried, and still checks that the
-/// server holds its private key. Names and dates are not checked: the pin says more than either could.
+/// it. When pairing, the phone takes the certificate the Mac presents and remembers its SHA-256 ([`FirstUse`]: the
+/// local network is trusted for that one moment); from then on it trusts exactly that certificate ([`PinnedVerifier`]).
+/// Either way it checks that the server holds the certificate's private key. Names and dates are not checked: the
+/// pin says more than either could.
 #[cfg(feature = "tls")]
 pub mod pinned {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -226,6 +216,30 @@ pub mod pinned {
     impl ServerCertVerifier for PinnedVerifier {
         fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _name: &ServerName<'_>, _ocsp: &[u8], _now: UnixTime) -> Result<ServerCertVerified, Error> {
             if super::sha256(end_entity.as_ref()) == self.fingerprint { Ok(ServerCertVerified::assertion()) } else { Err(Error::General("certificate does not match the pairing".into())) }
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
+            verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.provider.signature_verification_algorithms.supported_schemes() }
+    }
+
+    /// Accepts the certificate the server presents and remembers its SHA-256 (lowercase hex), to pin it afterwards.
+    #[derive(Debug)]
+    pub struct FirstUse { provider: Arc<CryptoProvider>, seen: std::sync::Mutex<Option<String>> }
+
+    impl FirstUse {
+        pub fn new(provider: Arc<CryptoProvider>) -> Self { Self { provider, seen: std::sync::Mutex::new(None) } }
+        /// The fingerprint of the certificate the last handshake saw.
+        pub fn seen(&self) -> Option<String> { self.seen.lock().ok().and_then(|seen| seen.clone()) }
+    }
+
+    impl ServerCertVerifier for FirstUse {
+        fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _name: &ServerName<'_>, _ocsp: &[u8], _now: UnixTime) -> Result<ServerCertVerified, Error> {
+            if let Ok(mut seen) = self.seen.lock() { *seen = Some(super::hex(&super::sha256(end_entity.as_ref()))); }
+            Ok(ServerCertVerified::assertion())
         }
         fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
             verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
@@ -277,17 +291,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_code_round_trips_and_nothing_else_decodes() {
-        let pairing = Pairing { protocol: PROTOCOL_VERSION, name: "Bobby 的 MacBook".into(), addresses: vec!["192.168.1.8".into(), "fe80::1".into()], port: 47615, fingerprint: "a".repeat(64), code: "ABCDEFGHJK".into() };
-        assert_eq!(Pairing::decode(&pairing.encode()), Some(pairing.clone()));
-        assert_eq!(Pairing::decode("https://example.com"), None);
-        let broken = |change: fn(&mut Pairing)| { let mut copy = pairing.clone(); change(&mut copy); Pairing::decode(&copy.encode()) };
-        assert_eq!(broken(|p| p.fingerprint = "A".repeat(64)), None);
-        assert_eq!(broken(|p| p.code = "abcdefghjk".into()), None);
-        assert_eq!(broken(|p| p.code = "ABCDEFGHJ0".into()), None);
-        assert_eq!(broken(|p| p.addresses = vec!["example.com".into()]), None);
-        assert_eq!(broken(|p| p.addresses = vec![]), None);
-        assert_eq!(broken(|p| p.port = 0), None);
+    fn passwords_are_checked() {
+        assert!(valid_password("1234") && valid_password("书房密码") && valid_password(&"a".repeat(MAX_PASSWORD_CHARS)));
+        assert!(!valid_password("123") && !valid_password("") && !valid_password("ab\ncd") && !valid_password(&"a".repeat(MAX_PASSWORD_CHARS + 1)));
+    }
+
+    #[test]
+    fn a_root_says_open_only_when_it_is() {
+        assert_eq!(serde_json::to_value(Root { id: "r".into(), name: "n".into(), open: false }).unwrap(), serde_json::json!({"id": "r", "name": "n"}));
+        assert_eq!(serde_json::from_str::<Root>(r#"{"id":"r","name":"n","open":true}"#).unwrap().open, true);
+        assert!(!serde_json::from_str::<Root>(r#"{"id":"r","name":"n"}"#).unwrap().open);
     }
 
     #[test]

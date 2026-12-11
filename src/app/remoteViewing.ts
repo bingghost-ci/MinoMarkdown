@@ -14,13 +14,16 @@ export type RemoteView = {
   enabled: boolean
   keepAwake: boolean
   awakeHeld: boolean
+  /** Whether phones can pair: the password itself never leaves Rust. */
+  passwordSet: boolean
+  /** Whether the folders open in Mino's windows are shared too (T148). */
+  shareOpen: boolean
   computerName: string
   status: { running: boolean; port: number; addresses: string[]; fingerprint: string }
   folders: RemoteFolder[]
   openFolders: RemoteFolder[]
   devices: RemoteDevice[]
 }
-export type RemotePairing = { code: string; svg: string; seconds: number }
 
 /** The page's commands; tests give their own. */
 export type RemoteTransport = { invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>; subscribe: (onChange: () => void) => () => void }
@@ -32,7 +35,6 @@ export const tauriRemoteTransport: RemoteTransport = {
 
 export function useRemoteViewing(transport: RemoteTransport | null = isTauri() ? tauriRemoteTransport : null) {
   const [view, setView] = useState<RemoteView | null>(null)
-  const [pairing, setPairing] = useState<(RemotePairing & { until: number }) | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const transportRef = useRef(transport)
@@ -45,15 +47,6 @@ export function useRemoteViewing(transport: RemoteTransport | null = isTauri() ?
     return current.subscribe(refresh)
   }, [])
 
-  // A code shown when phone viewing goes off, or once it has expired, is of no use: take it away.
-  useEffect(() => {
-    if (!pairing) return
-    if (!view?.status.running) { setPairing(null); return }
-    const left = pairing.until - Date.now()
-    const timer = window.setTimeout(() => setPairing(null), Math.max(0, left))
-    return () => window.clearTimeout(timer)
-  }, [pairing, view?.status.running])
-
   async function run<T>(command: string, args?: Record<string, unknown>): Promise<T | null> {
     const current = transportRef.current
     if (!current) return null
@@ -64,22 +57,20 @@ export function useRemoteViewing(transport: RemoteTransport | null = isTauri() ?
   async function change(command: string, args?: Record<string, unknown>) {
     const next = await run<RemoteView>(command, args)
     if (next) setView(next)
+    return next !== null
   }
 
   return {
     available: transport !== null,
-    view, pairing, error, busy,
+    view, error, busy,
     setEnabled: (enabled: boolean) => change('remote_set_enabled', { enabled }),
     setKeepAwake: (keepAwake: boolean) => change('remote_set_keep_awake', { keepAwake }),
     pickFolder: () => change('remote_pick_folder'),
     shareOpenFolder: (id: string) => change('remote_share_open_folder', { id }),
     unshareFolder: (id: string) => change('remote_unshare_folder', { id }),
     removeDevice: (id: string) => change('remote_remove_device', { id }),
-    showPairing: async () => {
-      const next = await run<RemotePairing>('remote_pairing')
-      if (next) setPairing({ ...next, until: Date.now() + next.seconds * 1000 })
-    },
-    hidePairing: () => setPairing(null),
+    setPassword: (password: string) => change('remote_set_password', { password }),
+    setShareOpen: (shareOpen: boolean) => change('remote_set_share_open', { shareOpen }),
   }
 }
 export type RemoteViewing = ReturnType<typeof useRemoteViewing>

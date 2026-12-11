@@ -1,8 +1,0 @@
-{
-  "$schema": "../gen/schemas/mobile-schema.json",
-  "identifier": "android",
-  "description": "On the phone the page may open the camera to scan a pairing QR code, and nothing else beyond the app's own commands.",
-  "platforms": ["android"],
-  "windows": ["main"],
-  "permissions": ["barcode-scanner:allow-scan", "barcode-scanner:allow-cancel", "barcode-scanner:allow-check-permissions", "barcode-scanner:allow-request-permissions", "barcode-scanner:allow-open-app-settings"]
-}

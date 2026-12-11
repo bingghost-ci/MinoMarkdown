@@ -11,7 +11,7 @@ import type { Language } from '../src/app/i18n'
 /** Stands in for `remote/service.rs`: the same commands, the same state, and `remote-changed` on demand. */
 function fakeService() {
   const view: RemoteView = {
-    enabled: false, keepAwake: false, awakeHeld: false, computerName: '书房的 Mac',
+    enabled: false, keepAwake: false, awakeHeld: false, passwordSet: false, shareOpen: false, computerName: '书房的 Mac',
     status: { running: false, port: 0, addresses: [], fingerprint: '' },
     folders: [], openFolders: [{ id: 'f'.repeat(24), name: 'Notes', path: '/Users/someone/Notes' }], devices: [{ id: 'phone-0000000000000001', name: 'Pixel 6', pairedAt: 1_765_000_000, lastSeen: 0 }],
   }
@@ -35,10 +35,11 @@ function fakeService() {
       }
       if (command === 'remote_unshare_folder') view.folders = view.folders.filter((item) => item.id !== args!.id)
       if (command === 'remote_remove_device') view.devices = view.devices.filter((item) => item.id !== args!.id)
-      if (command === 'remote_pairing') {
-        if (!view.status.running) throw 'REMOTE_OFF'
-        return { code: 'ABCDEFGHJK', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', seconds: 120 } as T
+      if (command === 'remote_set_password') {
+        if ([...(args!.password as string)].length < 4) throw 'INVALID_PASSWORD'
+        view.passwordSet = true
       }
+      if (command === 'remote_set_share_open') view.shareOpen = args!.shareOpen as boolean
       sync()
       return structuredClone(view) as T
     },
@@ -64,28 +65,38 @@ const button = (page: HTMLElement, text: string) => [...page.querySelectorAll('b
 const click = async (element: HTMLElement) => { await act(async () => { element.click() }) }
 
 describe('phone viewing settings', () => {
-  it('starts off, and turning it on shows where phones connect and lets a code be shown', async () => {
+  it('starts off, and turning it on shows where phones connect; a password lets phones pair', async () => {
     const service = fakeService()
     const page = await show(service)
-    const [enable, awake] = toggles(page)
+    const [enable] = toggles(page)
     expect(enable.checked).toBe(false)
-    expect(awake.checked).toBe(false)
-    expect(button(page, '显示配对二维码').disabled).toBe(true)
     expect(page.textContent).not.toContain('192.168.1.160')
+    expect(page.textContent).toContain('还没有设置密码，手机连不上')
+    expect(page.textContent).not.toContain('二维码')
 
     await click(enable)
     expect(service.calls).toContain('remote_set_enabled')
     expect(page.textContent).toContain('192.168.1.160:53847')
     expect(page.textContent).toContain('[fd00::1]:53847')
-    await click(button(page, '显示配对二维码'))
-    const image = page.querySelector('.remote-pairing img') as HTMLImageElement
-    expect(image.src.startsWith('data:image/svg+xml')).toBe(true)
-    expect(page.textContent).toContain('ABCDEFGHJK')
-    expect(page.textContent).toMatch(/1[12]\d 秒后失效/)
 
-    // Turning it off withdraws the code from the page as Rust withdraws it from the server.
+    const field = page.querySelector<HTMLInputElement>('.remote-password input')!
+    expect(field.type).toBe('password')
+    const type = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await type('123')
+    expect(button(page, '设置密码').disabled).toBe(true)
+    await type('书房 1234')
+    await click(button(page, '设置密码'))
+    expect(service.calls).toContain('remote_set_password')
+    expect(page.textContent).toContain('密码已保存')
+    expect(field.value).toBe('')
+    expect(button(page, '更换密码')).toBeTruthy()
+
     await click(toggles(page)[0])
-    expect(page.querySelector('.remote-pairing')).toBeNull()
     expect(page.textContent).not.toContain('192.168.1.160')
   })
 
@@ -93,6 +104,13 @@ describe('phone viewing settings', () => {
     const service = fakeService()
     const page = await show(service)
     expect(page.textContent).toContain('还没有共享文件夹')
+    // With open folders shared by themselves, Notes is listed as open, with nothing to press.
+    await click(toggles(page)[1])
+    expect(service.calls).toContain('remote_set_share_open')
+    expect(page.querySelector('.remote-list li.is-open strong')?.textContent).toBe('Notes')
+    expect(page.querySelector('.remote-list li.is-open button')).toBeNull()
+    await click(toggles(page)[1])
+    expect(page.querySelector('.remote-list li.is-open')).toBeNull()
     await click(button(page, 'Notes'))
     expect(page.querySelector('.remote-list li strong')?.textContent).toBe('Notes')
     expect(page.textContent).toContain('/Users/someone/Notes')
@@ -101,9 +119,9 @@ describe('phone viewing settings', () => {
 
     expect(page.textContent).toContain('Pixel 6')
     await click(page.querySelectorAll<HTMLButtonElement>('.remote-list')[1].querySelector('button')!)
-    expect(page.textContent).toContain('还没有配对的手机')
+    expect(page.textContent).toContain('还没有连接过的手机')
 
-    await click(toggles(page)[1])
+    await click(toggles(page)[2])
     expect(page.textContent).not.toContain('正在阻止空闲睡眠')
     await click(toggles(page)[0])
     expect(page.textContent).toContain('正在阻止空闲睡眠')

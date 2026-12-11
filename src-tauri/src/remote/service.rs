@@ -1,5 +1,5 @@
-//! Phone viewing inside the running app (T141, T142): starts and stops the server, asks the user about each pairing
-//! in a native dialog, advertises the Mac with Bonjour, follows changes of network, keeps the Mac from idle sleep
+//! Phone viewing inside the running app (T141, T142, T148): starts and stops the server, keeps the password phones
+//! pair with, shares the folders open in windows when asked to, advertises the Mac with Bonjour, follows changes of network, keeps the Mac from idle sleep
 //! when asked to, and tells the windows what to show. Nothing here listens until the user turns phone viewing on.
 //!
 //! Events: `remote-state` carries `off`, `on` or `active` (a phone made a request in the last minute) for the
@@ -7,10 +7,9 @@
 
 use super::{network, power, server::{Hooks, Remote, Server}, shares::{RemoteRecord, RECORD_NAME}, tls::{self, Identity}};
 use crate::keychain::KeychainStore;
-use mino_remote_protocol::{Pairing, PROTOCOL_VERSION};
 use std::{net::IpAddr, path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+use tauri_plugin_dialog::DialogExt;
 
 /// How often the Mac's addresses are looked at again: a new Wi-Fi network means listening somewhere else, and a
 /// server that could not start (no network yet) is tried again.
@@ -45,14 +44,17 @@ pub struct FolderView { pub id: String, pub name: String, pub path: String }
 #[serde(rename_all = "camelCase")]
 pub struct DeviceView { pub id: String, pub name: String, pub paired_at: u64, pub last_seen: u64 }
 
-/// The whole of the settings page: the switches, the server, the shared folders, the folders open in windows that
-/// are not shared yet (by an id made from their path, never the path itself as input), and the paired phones.
+/// The whole of the settings page: the switches, whether a password is set (never the password), the server, the
+/// shared folders, the folders open in windows (by an id made from their path, never the path itself as input),
+/// and the paired phones.
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub enabled: bool,
     pub keep_awake: bool,
     pub awake_held: bool,
+    pub password_set: bool,
+    pub share_open: bool,
     pub computer_name: String,
     pub status: Status,
     pub folders: Vec<FolderView>,
@@ -60,37 +62,19 @@ pub struct View {
     pub devices: Vec<DeviceView>,
 }
 
-/// A pairing code and the QR code that carries it with the address and certificate.
-#[derive(serde::Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PairingView { pub code: String, pub svg: String, pub seconds: u64 }
-
 fn secrets() -> KeychainStore { KeychainStore { service: tls::KEYCHAIN_SERVICE, error: tls::KEYCHAIN_ERROR } }
 
-/// Asks whether a phone may pair, in a dialog of the app's own (not of a webview, so no page can answer it).
-fn approve(app: &AppHandle, device: &str) -> bool {
-    let english = crate::native_menu::english();
-    let (title, message, allow, deny) = if english {
-        ("Phone Viewing", format!("“{device}” wants to read the folders you share with phones. Allow it?"), "Allow", "Deny")
-    } else {
-        ("手机查看", format!("“{device}”想读取你共享给手机的文件夹。允许吗？"), "允许", "拒绝")
-    };
-    let result = app.dialog().message(message).title(title).buttons(MessageDialogButtons::OkCancelCustom(allow.into(), deny.into())).blocking_show_with_result();
-    matches!(result, MessageDialogResult::Ok) || matches!(result, MessageDialogResult::Custom(ref label) if label == allow)
+/// The folders open in Mino's windows now.
+fn open_folders(app: &AppHandle) -> Vec<std::path::PathBuf> {
+    let mut open = app.state::<crate::workspace::WorkspaceStore>().roots();
+    open.sort();
+    open.dedup();
+    open
 }
-
-/// The id a folder open in a window is offered under: a hash of its path, so the page never sends a path back.
-fn open_folder_id(path: &Path) -> String { crate::fs::sha256_hex(path.as_os_str().as_encoded_bytes())[..24].to_owned() }
 
 fn folder_view(id: String, path: &Path) -> FolderView {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
     FolderView { id, name, path: path.display().to_string() }
-}
-
-/// A QR code as SVG, dark on white with its quiet zone, as phone cameras read best.
-pub fn qr_svg(text: &str) -> Result<String, String> {
-    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).map_err(|_| "IO_ERROR")?;
-    Ok(code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(240, 240).quiet_zone(true).build())
 }
 
 impl RemoteService {
@@ -99,9 +83,9 @@ impl RemoteService {
         let mut slot = self.remote.lock().map_err(|_| "IO_ERROR")?;
         if let Some(remote) = slot.as_ref() { return Ok(remote.clone()); }
         let path = crate::fs::app_data::record_path(app, RECORD_NAME)?;
-        let (approver, settings, assets, seer, pairer) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+        let (windows, settings, assets, seer, pairer) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
         let hooks = Hooks {
-            approve: Box::new(move |device| approve(&approver, device)),
+            open_folders: Box::new(move || open_folders(&windows)),
             reading: Box::new(move || crate::settings::reading_settings(&settings)),
             assets: Box::new(move |path| crate::app_assets::bundled(&assets, path)),
             seen: Box::new(move |_| seer.state::<RemoteService>().request_seen(&seer)),
@@ -177,12 +161,10 @@ impl RemoteService {
         Ok(self.status().await)
     }
 
-    /// Turns phone viewing off: the ports close, every connection drops, the pairing code shown is withdrawn and
-    /// the Mac may sleep again.
+    /// Turns phone viewing off: the ports close, every connection drops and the Mac may sleep again.
     pub async fn stop(&self, app: &AppHandle) {
         if let Some(watcher) = self.watcher.lock().ok().and_then(|mut slot| slot.take()) { watcher.abort(); }
         self.running.lock().await.take();
-        if let Ok(Some(remote)) = self.remote.lock().map(|slot| slot.clone()) { remote.close_pairing(); }
         if let Ok(mut slot) = self.power.lock() { slot.take(); }
         self.announce(app).await;
     }
@@ -192,28 +174,20 @@ impl RemoteService {
         if self.remote(app).is_ok_and(|remote| remote.record().enabled) { let _ = self.start(app).await; }
     }
 
-    /// A new pairing code, as the QR code shows it. Only while the server runs.
-    pub async fn pairing(&self, app: &AppHandle) -> Result<String, String> {
-        let status = self.status().await;
-        if !status.running { return Err("REMOTE_OFF".into()); }
-        let code = self.remote(app)?.open_pairing();
-        Ok(Pairing { protocol: PROTOCOL_VERSION, name: network::computer_name(), addresses: status.addresses, port: status.port, fingerprint: status.fingerprint, code }.encode())
-    }
-
     pub async fn view(&self, app: &AppHandle) -> Result<View, String> {
         let record = self.remote(app)?.record();
         let shared: Vec<_> = record.shares.iter().map(|share| share.path.clone()).collect();
-        let mut open: Vec<_> = app.state::<crate::workspace::WorkspaceStore>().roots().into_iter().filter(|path| !shared.contains(path)).collect();
-        open.sort();
-        open.dedup();
+        let open: Vec<_> = open_folders(app).into_iter().filter(|path| !shared.contains(path)).collect();
         Ok(View {
             enabled: record.enabled,
             keep_awake: record.keep_awake,
             awake_held: self.power.lock().map(|slot| slot.is_some()).unwrap_or(false),
+            password_set: record.password.is_some(),
+            share_open: record.share_open,
             computer_name: network::computer_name(),
             status: self.status().await,
             folders: record.shares.iter().map(|share| folder_view(share.id.clone(), &share.path)).collect(),
-            open_folders: open.iter().map(|path| folder_view(open_folder_id(path), path)).collect(),
+            open_folders: open.iter().map(|path| folder_view(super::shares::open_root_id(path), path)).collect(),
             devices: record.devices.iter().map(|device| DeviceView { id: device.id.clone(), name: device.name.clone(), paired_at: device.paired_at, last_seen: device.last_seen }).collect(),
         })
     }
@@ -231,12 +205,13 @@ impl RemoteService {
     }
 }
 
-/// Starts the server on the addresses the Mac has now, at the port it used last when that is free.
+/// Starts the server on the addresses the Mac has now, at the port it used last (at first the default port) when
+/// that is free, else at any free one.
 async fn listen(remote: Arc<Remote>, identity: &Identity) -> Result<Running, String> {
     let config = identity.server_config()?;
     let addresses = network::local_addresses();
     if addresses.is_empty() { return Err("NO_NETWORK".into()); }
-    let preferred = remote.record().port.unwrap_or(0);
+    let preferred = remote.record().port.unwrap_or(mino_remote_protocol::DEFAULT_PORT);
     let server = match Server::start(remote.clone(), config.clone(), &addresses, preferred).await {
         Err(_) if preferred != 0 => Server::start(remote.clone(), config, &addresses, 0).await,
         started => started,
@@ -303,7 +278,7 @@ pub async fn remote_pick_folder(app: AppHandle, window: tauri::WebviewWindow, se
 #[tauri::command(async)]
 pub async fn remote_share_open_folder(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, id: String) -> Result<View, String> {
     crate::require_app_window(&window)?;
-    let path = app.state::<crate::workspace::WorkspaceStore>().roots().into_iter().find(|path| open_folder_id(path) == id).ok_or("OUT_OF_SCOPE")?;
+    let path = open_folders(&app).into_iter().find(|path| super::shares::open_root_id(path) == id).ok_or("OUT_OF_SCOPE")?;
     service.change(&app, |record| record.add(&path).map(|_| ())).await
 }
 
@@ -320,13 +295,20 @@ pub async fn remote_remove_device(app: AppHandle, window: tauri::WebviewWindow, 
     service.change(&app, |record| { record.remove_device(&id); Ok(()) }).await
 }
 
-/// A new pairing code and its QR code, valid for two minutes and for one phone.
+/// Sets the password phones pair with. Phones already paired keep reading; a new password only changes what a
+/// phone must send to pair from now on.
 #[tauri::command(async)]
-pub async fn remote_pairing(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>) -> Result<PairingView, String> {
+pub async fn remote_set_password(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, password: String) -> Result<View, String> {
     crate::require_app_window(&window)?;
-    let text = service.pairing(&app).await?;
-    let code = Pairing::decode(&text).map(|pairing| pairing.code).unwrap_or_default();
-    Ok(PairingView { svg: qr_svg(&text)?, code, seconds: super::pairing::CODE_LIFETIME.as_secs() })
+    let password = super::pairing::Password::new(&password).ok_or("INVALID_PASSWORD")?;
+    service.change(&app, |record| { record.password = Some(password); Ok(()) }).await
+}
+
+/// Whether the folders open in Mino's windows are shared with phones as well.
+#[tauri::command(async)]
+pub async fn remote_set_share_open(app: AppHandle, window: tauri::WebviewWindow, service: tauri::State<'_, RemoteService>, share_open: bool) -> Result<View, String> {
+    crate::require_app_window(&window)?;
+    service.change(&app, |record| { record.share_open = share_open; Ok(()) }).await
 }
 
 #[cfg(test)]
@@ -334,19 +316,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pairing_fits_a_qr_code_and_open_folders_are_named_by_a_hash() {
-        let pairing = Pairing { protocol: PROTOCOL_VERSION, name: "某人的 MacBook Pro".into(), addresses: vec!["192.168.1.160".into(), "fd00::1234:5678:9abc:def0".into()], port: 53847, fingerprint: "a".repeat(64), code: "ABCDEFGHJK".into() };
-        let svg = qr_svg(&pairing.encode()).unwrap();
-        assert!(svg.starts_with("<?xml") && svg.contains("<svg") && !svg.contains("<script"));
-        let id = open_folder_id(Path::new("/Users/someone/Notes"));
+    fn open_folders_are_named_by_a_hash() {
+        let id = super::super::shares::open_root_id(Path::new("/Users/someone/Notes"));
         assert_eq!(id.len(), 24);
-        assert_ne!(id, open_folder_id(Path::new("/Users/someone/Notes2")));
+        assert_ne!(id, super::super::shares::open_root_id(Path::new("/Users/someone/Notes2")));
         assert!(!id.contains("Notes"));
     }
 
     #[test]
     fn an_older_record_reads_with_phone_viewing_off() {
         let record: RemoteRecord = serde_json::from_value(serde_json::json!({ "version": 1, "computerId": "0123456789abcdef01234567" })).unwrap();
-        assert!(!record.enabled && !record.keep_awake);
+        assert!(!record.enabled && !record.keep_awake && record.share_open && record.password.is_none());
     }
 }

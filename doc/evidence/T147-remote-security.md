@@ -48,3 +48,19 @@
 | --- | --- | --- |
 | Android 调试包 `mobile/dist-apk/Mino-Reader-1.1.0-arm64-debug.apk` | `apksigner verify -v --print-certs` | `Verifies`，APK Signature Scheme v2；证书 `CN=Android Debug`（SHA-256 `17c42bf4…4aee`）。本机未设 `MINO_ANDROID_SIGNING_DIR`，发布签名与“两次构建证书相同”的核对 PENDING（用户先建签名目录，§8AA） |
 | Mino.app（`./build.sh`） | `codesign -dvv`、`codesign -d -r-`、`codesign --verify --strict` | `Authority=Jarvis Local Code Signing`，`Identifier=app.mino.markdown`；指定要求 `identifier "app.mino.markdown" and certificate leaf = H"75dd9d29…"`；`--verify --strict` 通过。本地证书，未公证，不用于分发 |
+
+## T148 改为密码连接后的复查（2026-12-11）
+
+T148 去掉了二维码、配对码与电脑上的“允许”，改为电脑上设的密码与首次信任证书（产品方案 §3.36、技术设计 §46.5），上面“过期配对码”“错配对码”“重放配对码”三行只适用于旧做法。服务同样用 `remote_dev_server`（改为 `--password <文字>`，不带 `--loopback`），客户端仍是同网段地址上的 `curl -sk`：
+
+| 检查 | 请求 | 结果 | 结论 |
+| --- | --- | --- | --- |
+| 无钥匙 | `info`，不带 `x-mino-key` | `401 UNAUTHORIZED` | 不变 |
+| 正确密码 | `pair`，`{password, deviceName, deviceId}` | `200`，返回钥匙、电脑 id 与名称 | |
+| 错密码 | `pair` 连续 11 次 | 前 10 次 `403`（`WRONG_PASSWORD`），第 11 次 `429` | 10 分钟内错 10 次即锁 |
+| 锁定中 | 随即用正确密码、过短的密码各一次 | 均 `429 TOO_MANY_REQUESTS` | 锁定期间不核对密码，无从试探 |
+| 电脑上的记录 | 读状态目录里的 `remote.json` | 只有 `password.salt` 与 `password.hash`，不含密码原文 | PBKDF2-HMAC-SHA256，10 万轮 |
+| 监听地址 | `lsof -nP -iTCP:<端口> -sTCP:LISTEN` | 只有局域网地址 | 不变 |
+
+取舍：按用户要求局域网默认信任，第一次连接时手机不再有可核对的指纹（以前在二维码里），同一 Wi‑Fi 里若有人在第一次连接时冒充电脑，可以骗到这一次输入的密码；之后手机钉扎第一次见到的证书，换证书即拒连（`CERTIFICATE_MISMATCH`）。Mac 端各接口的越界、链接与隐藏文件检查没有改动，Rust 测试照旧覆盖。
+

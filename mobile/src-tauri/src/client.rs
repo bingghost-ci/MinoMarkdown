@@ -1,4 +1,4 @@
-//! Talking to a paired Mac (T143): HTTPS that trusts exactly the certificate the pairing code named.
+//! Talking to a Mac (T143, T148): HTTPS that trusts exactly the certificate the Mac presented when the phone paired.
 //!
 //! The webview never makes a request of its own (its CSP has no network source); every request goes through here,
 //! as `POST /v1/<operation>` with the protocol version and, once paired, the phone's key.
@@ -6,7 +6,7 @@
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Bytes, Request};
 use hyper_util::rt::TokioIo;
-use mino_remote_protocol::{pinned::PinnedVerifier, KEY_HEADER, PROTOCOL_VERSION, VERSION_HEADER};
+use mino_remote_protocol::{pinned::{FirstUse, PinnedVerifier}, KEY_HEADER, PROTOCOL_VERSION, VERSION_HEADER};
 use std::{sync::Arc, time::Duration};
 
 /// How long connecting, and then the whole of one request, may take. `watch` waits longer on purpose.
@@ -31,21 +31,32 @@ pub const CERTIFICATE_MISMATCH: &str = "CERTIFICATE_MISMATCH";
 #[allow(deprecated)]
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> { Arc::new(rustls::crypto::ring::default_provider()) }
 
-fn tls_config(fingerprint: &str) -> Result<Arc<rustls::ClientConfig>, String> {
-    let provider = provider();
-    let verifier = PinnedVerifier::new(fingerprint, provider.clone()).ok_or(CERTIFICATE_MISMATCH)?;
-    let mut config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|_| UNREACHABLE)?
-        .dangerous().with_custom_certificate_verifier(Arc::new(verifier)).with_no_client_auth();
+fn tls_config(verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>) -> Result<Arc<rustls::ClientConfig>, String> {
+    let mut config = rustls::ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions().map_err(|_| UNREACHABLE)?
+        .dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 
-/// Sends one request. `timeout` bounds the whole exchange after connecting.
+/// Sends one request to a paired Mac. `timeout` bounds the whole exchange after connecting.
 pub async fn post(endpoint: &Endpoint, operation: &str, key: Option<&str>, body: Vec<u8>, timeout: Duration) -> Result<Answer, String> {
-    let address: std::net::IpAddr = endpoint.address.parse().map_err(|_| UNREACHABLE)?;
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((address, endpoint.port))).await.map_err(|_| UNREACHABLE)?.map_err(|_| UNREACHABLE)?;
+    let verifier = PinnedVerifier::new(&endpoint.fingerprint, provider()).ok_or(CERTIFICATE_MISMATCH)?;
+    send(tls_config(Arc::new(verifier))?, &endpoint.address, endpoint.port, operation, key, body, timeout).await
+}
+
+/// Sends the pairing request to a Mac not paired yet: whatever certificate it presents is accepted (the local network
+/// is trusted for this one request) and its fingerprint is given back with the answer, to be pinned from then on.
+pub async fn post_first(address: &str, port: u16, operation: &str, body: Vec<u8>, timeout: Duration) -> Result<(Answer, String), String> {
+    let verifier = Arc::new(FirstUse::new(provider()));
+    let answer = send(tls_config(verifier.clone())?, address, port, operation, None, body, timeout).await?;
+    Ok((answer, verifier.seen().ok_or(UNREACHABLE)?))
+}
+
+async fn send(config: Arc<rustls::ClientConfig>, address: &str, port: u16, operation: &str, key: Option<&str>, body: Vec<u8>, timeout: Duration) -> Result<Answer, String> {
+    let address: std::net::IpAddr = address.parse().map_err(|_| UNREACHABLE)?;
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((address, port))).await.map_err(|_| UNREACHABLE)?.map_err(|_| UNREACHABLE)?;
     let name = rustls::pki_types::ServerName::try_from("mino.local").map_err(|_| UNREACHABLE)?;
-    let connector = tokio_rustls::TlsConnector::from(tls_config(&endpoint.fingerprint)?);
+    let connector = tokio_rustls::TlsConnector::from(config);
     let tls = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, stream)).await.map_err(|_| UNREACHABLE)?.map_err(|error| {
         // The pin failing is told apart: the Mac at this address is not the one that was paired.
         if error.to_string().contains("does not match the pairing") { CERTIFICATE_MISMATCH } else { UNREACHABLE }
@@ -141,7 +152,7 @@ mod tests {
 
     /// Answers `body` with `status` when the request carries the key `k` and the protocol version.
     async fn server(status: u16, body: &'static str) -> (u16, String) {
-        fake::serve(move |request| if request.key.as_deref() == Some("k") && request.version.as_deref() == Some("1") { (status, body.to_owned()) } else { (400, "MISSING_HEADERS".to_owned()) }).await
+        fake::serve(move |request| if request.key.as_deref() == Some("k") && request.version == Some(PROTOCOL_VERSION.to_string()) { (status, body.to_owned()) } else { (400, "MISSING_HEADERS".to_owned()) }).await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -154,6 +165,13 @@ mod tests {
         assert_eq!(post(&other, "info", Some("k"), b"{}".to_vec(), REQUEST_TIMEOUT).await.unwrap_err(), CERTIFICATE_MISMATCH);
         let malformed = Endpoint { fingerprint: "zz".into(), ..endpoint };
         assert_eq!(post(&malformed, "info", Some("k"), b"{}".to_vec(), REQUEST_TIMEOUT).await.unwrap_err(), CERTIFICATE_MISMATCH);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_request_learns_the_certificate_to_pin() {
+        let (port, fingerprint) = fake::serve(|request| if request.key.is_none() { (200, "paired".to_owned()) } else { (400, "KEY".to_owned()) }).await;
+        let (answer, seen) = post_first("127.0.0.1", port, "pair", b"{}".to_vec(), REQUEST_TIMEOUT).await.unwrap();
+        assert_eq!((answer.body.as_slice(), seen.as_str()), (b"paired".as_slice(), fingerprint.as_str()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

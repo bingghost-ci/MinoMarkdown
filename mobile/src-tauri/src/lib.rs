@@ -1,4 +1,4 @@
-//! Mino Reader (T143–T146): the phone side of phone viewing. It reads, and only reads, the folders a paired Mac
+//! Mino Reader (T143–T148): the phone side of phone viewing. It reads, and only reads, the folders a paired Mac
 //! shares. The webview has no network or file permissions; this crate talks to the Mac (`client`) and hands the
 //! page what it asked for.
 
@@ -24,12 +24,12 @@ fn navigation_allowed(url: &tauri::Url) -> bool {
 pub fn run() {
     let guard = tauri::plugin::Builder::<tauri::Wry>::new("mino-navigation").on_navigation(|_webview, url| navigation_allowed(url)).build();
     let builder = tauri::Builder::default().plugin(guard);
-    // The camera for the pairing QR code (the official plugin) and this app's own Android code (T144).
+    // This app's own Android code: Bonjour, the Keystore and the phone's name (T144).
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(mino_reader_device::init());
+    let builder = builder.plugin(mino_reader_device::init());
     builder
         .setup(|app| Ok(reader::manage(app.handle())?))
-        .invoke_handler(tauri::generate_handler![reader::reader_computers, reader::reader_pair, reader::reader_forget, reader::reader_set_address, reader::reader_request, reader::reader_range, reader::reader_image, reader::reader_asset, reader::reader_offline])
+        .invoke_handler(tauri::generate_handler![reader::reader_computers, reader::reader_pair, reader::reader_forget, reader::reader_set_address, reader::reader_request, reader::reader_range, reader::reader_image, reader::reader_asset, reader::reader_offline, reader::reader_nearby, reader::reader_offline_list, reader::reader_offline_delete, reader::reader_offline_clear])
         .run(tauri::generate_context!())
         .expect("Mino Reader could not start");
 }

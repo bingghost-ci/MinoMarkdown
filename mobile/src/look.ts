@@ -6,10 +6,10 @@ import { isStyleId, readingStyle } from '../../src/features/reading/styles'
 
 /**
  * How the phone reads (T145): the computer's reading settings, from `info`, with what was changed on the phone in the
- * “阿” panel on top. Only the style, day and night, the layout and the size are the phone's own; the rest (fonts,
+ * “阿” panel on top. Only the style, day and night, the layout, the size, the line spacing and the alignment are the phone's own; the rest (fonts,
  * code colors, diagrams) is always the computer's.
  */
-export type PhoneLook = Partial<Pick<ReadingSettings, 'theme' | 'dayTheme' | 'nightTheme' | 'layout' | 'editorFontSize'>>
+export type PhoneLook = Partial<Pick<ReadingSettings, 'theme' | 'dayTheme' | 'nightTheme' | 'layout' | 'editorFontSize' | 'editorLineHeight' | 'textAlign'>>
 
 const LOOK_KEY = 'mino-reader-look'
 
@@ -17,12 +17,14 @@ const LOOK_KEY = 'mino-reader-look'
 export function validLook(value: unknown): PhoneLook {
   const look: PhoneLook = {}
   if (typeof value !== 'object' || value === null) return look
-  const { theme, dayTheme, nightTheme, layout, editorFontSize } = value as Record<string, unknown>
+  const { theme, dayTheme, nightTheme, layout, editorFontSize, editorLineHeight, textAlign } = value as Record<string, unknown>
   if (theme === 'system' || (typeof theme === 'string' && isStyleId(theme))) look.theme = theme
   if (typeof dayTheme === 'string' && isStyleId(dayTheme) && !readingStyle(dayTheme).dark) look.dayTheme = dayTheme
   if (typeof nightTheme === 'string' && isStyleId(nightTheme) && readingStyle(nightTheme).dark) look.nightTheme = nightTheme
   if (isLayout(layout)) look.layout = layout
   if (typeof editorFontSize === 'number' && Number.isInteger(editorFontSize) && editorFontSize >= MIN_EDITOR_FONT_SIZE && editorFontSize <= MAX_EDITOR_FONT_SIZE) look.editorFontSize = editorFontSize
+  if (editorLineHeight === 'compact' || editorLineHeight === 'comfortable' || editorLineHeight === 'relaxed') look.editorLineHeight = editorLineHeight
+  if (textAlign === 'left' || textAlign === 'justify') look.textAlign = textAlign
   return look
 }
 

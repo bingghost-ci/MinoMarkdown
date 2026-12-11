@@ -1,11 +1,11 @@
 //! The phone viewing server (T141): HTTPS on the Mac's local network addresses, read-only, for paired phones.
 //!
 //! Every request is `POST /v1/<operation>` with a JSON body of at most `MAX_REQUEST_BYTES` and the protocol
-//! version in a header. Except `pair`, each carries a paired phone's key; without one the answer is `401
+//! version in a header. Except `pair` (which carries the password set on the Mac), each carries a paired phone's key; without one the answer is `401
 //! UNAUTHORIZED` and nothing else, no file name, no folder. Reading goes through `read`, inside a shared folder
 //! named by its id. Stopping the server closes its ports and every open connection at once.
 
-use super::{pairing::{self, Attempt, PairingWindow}, read, shares::RemoteRecord};
+use super::{pairing::{self, Failures}, read, shares::RemoteRecord};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::{Bytes, Incoming}, header, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -32,8 +32,8 @@ pub type AssetReader = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// What the server asks of the app around it. Tests give their own.
 pub struct Hooks {
-    /// Asks the user whether the phone of this name may pair; blocks until they answer.
-    pub approve: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The folders open in Mino's windows now, shared too while `share_open` is on.
+    pub open_folders: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// The reading settings the phone starts from.
     pub reading: Box<dyn Fn() -> serde_json::Value + Send + Sync>,
     /// One of the app's own fonts, textures or PDF data files, by the path `app_assets::allowed_path` accepts.
@@ -44,11 +44,11 @@ pub struct Hooks {
     pub paired: Box<dyn Fn() + Send + Sync>,
 }
 
-/// Phone viewing's state: the record, the pairing code shown now, and the rate counters.
+/// Phone viewing's state: the record, the wrong passwords seen lately, and the rate counters.
 pub struct Remote {
     record_path: PathBuf,
     record: Mutex<RemoteRecord>,
-    pairing: Mutex<Option<PairingWindow>>,
+    failures: Mutex<Failures>,
     rates: Mutex<HashMap<String, (Instant, u32)>>,
     computer_name: String,
     hooks: Hooks,
@@ -58,7 +58,7 @@ fn now_seconds() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time
 
 impl Remote {
     pub fn new(record_path: PathBuf, record: RemoteRecord, computer_name: String, hooks: Hooks) -> Self {
-        Self { record_path, record: Mutex::new(record), pairing: Mutex::new(None), rates: Mutex::new(HashMap::new()), computer_name, hooks }
+        Self { record_path, record: Mutex::new(record), failures: Mutex::new(Failures::default()), rates: Mutex::new(HashMap::new()), computer_name, hooks }
     }
 
     /// A copy of the record as it is now.
@@ -73,16 +73,6 @@ impl Remote {
         *record = next;
         Ok(result)
     }
-
-    /// Shows a new pairing code, replacing any earlier one.
-    pub fn open_pairing(&self) -> String {
-        let window = PairingWindow::open(Instant::now());
-        let code = window.code.clone();
-        if let Ok(mut pairing) = self.pairing.lock() { *pairing = Some(window); }
-        code
-    }
-
-    pub fn close_pairing(&self) { if let Ok(mut pairing) = self.pairing.lock() { *pairing = None; } }
 
     /// Counts a request against `who`'s budget.
     fn allow(&self, who: &str, limit: u32) -> Result<(), String> {
@@ -105,26 +95,28 @@ impl Remote {
         Ok(device)
     }
 
-    fn folder(&self, id: &str) -> Result<PathBuf, String> { self.record.lock().map_err(|_| codes::IO_ERROR)?.folder(id) }
+    fn folder(&self, id: &str) -> Result<PathBuf, String> {
+        let open = (self.hooks.open_folders)();
+        self.record.lock().map_err(|_| codes::IO_ERROR)?.folder(id, &open)
+    }
 
     fn info(&self) -> Info {
         let record = self.record();
-        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots() }
+        Info { name: self.computer_name.clone(), protocol: PROTOCOL_VERSION, computer_id: record.computer_id.clone(), reading: (self.hooks.reading)(), roots: record.roots(&(self.hooks.open_folders)()) }
     }
 
-    /// Pairs a phone: the code must be the one shown, then the user must say yes on the Mac within the code's
-    /// lifetime. The code is spent as soon as it matches, so a second phone cannot use it while the first waits.
+    /// Pairs a phone that sends the password set on the Mac; no one has to be at the Mac. After `MAX_FAILURES`
+    /// wrong passwords, from any phone, every attempt is refused for a while.
     async fn pair(self: Arc<Self>, request: PairRequest) -> Result<PairReply, String> {
         if !mino_remote_protocol::valid_device_name(&request.device_name) || !mino_remote_protocol::valid_id(&request.device_id) { return Err(codes::INVALID_REQUEST.into()); }
-        match pairing::attempt(&mut *self.pairing.lock().map_err(|_| codes::IO_ERROR)?, &request.code, Instant::now()) {
-            Attempt::Closed => return Err(codes::PAIRING_CLOSED.into()),
-            Attempt::Wrong => return Err(codes::PAIRING_DENIED.into()),
-            Attempt::Accepted => {}
+        let password = self.record().password.ok_or(codes::PASSWORD_NOT_SET)?;
+        if self.failures.lock().map_err(|_| codes::IO_ERROR)?.locked(Instant::now()) { return Err(codes::TOO_MANY_REQUESTS.into()); }
+        let typed = request.password.clone();
+        if !blocking(move || Ok(password.matches(&typed))).await? {
+            self.failures.lock().map_err(|_| codes::IO_ERROR)?.failed(Instant::now());
+            return Err(codes::WRONG_PASSWORD.into());
         }
-        let asking = self.clone();
-        let name = request.device_name.clone();
-        let answer = tokio::time::timeout(pairing::CODE_LIFETIME, tokio::task::spawn_blocking(move || (asking.hooks.approve)(&name))).await;
-        if !matches!(answer, Ok(Ok(true))) { return Err(codes::PAIRING_DENIED.into()); }
+        if let Ok(mut failures) = self.failures.lock() { failures.clear(); }
         let key = self.update(|record| record.add_device(&request.device_id, &request.device_name, now_seconds()))?;
         (self.hooks.paired)();
         (self.hooks.seen)(&request.device_name);
@@ -179,7 +171,7 @@ fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> { ser
 pub fn status_of(code: &str) -> StatusCode {
     match code {
         codes::UNAUTHORIZED => StatusCode::UNAUTHORIZED,
-        codes::OUT_OF_SCOPE | codes::PAIRING_DENIED | codes::PAIRING_CLOSED => StatusCode::FORBIDDEN,
+        codes::OUT_OF_SCOPE | codes::WRONG_PASSWORD | codes::PASSWORD_NOT_SET => StatusCode::FORBIDDEN,
         codes::NOT_FOUND => StatusCode::NOT_FOUND,
         codes::CHANGED => StatusCode::CONFLICT,
         codes::FILE_TOO_LARGE | "IMAGE_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
@@ -326,10 +318,12 @@ mod tests {
     use super::*;
     use crate::{keychain::MemoryStore, remote::tls::Identity};
     use mino_remote_protocol::{pinned::PinnedVerifier, Document, ListPage, Root};
-    use std::{fs, net::Ipv4Addr, sync::atomic::{AtomicBool, Ordering}};
+    use std::{fs, net::Ipv4Addr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    struct Fixture { dir: PathBuf, remote: Arc<Remote>, server: Option<Server>, fingerprint: String, approve: Arc<AtomicBool>, root: Root }
+    const PASSWORD: &str = "书房 1234";
+
+    struct Fixture { dir: PathBuf, remote: Arc<Remote>, server: Option<Server>, fingerprint: String, open: Arc<Mutex<Vec<PathBuf>>>, root: Root }
 
     async fn fixture() -> Fixture {
         let dir = crate::fs::test_dir("remote-server");
@@ -343,10 +337,11 @@ mod tests {
         let mut record = RemoteRecord::default();
         let root = record.add(&shared).unwrap();
         let (identity, _) = Identity::load_or_create(&mut record, &MemoryStore::default()).unwrap();
-        let approve = Arc::new(AtomicBool::new(true));
-        let answer = approve.clone();
+        record.password = pairing::Password::new(PASSWORD);
+        let open: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let windows = open.clone();
         let hooks = Hooks {
-            approve: Box::new(move |_| answer.load(Ordering::SeqCst)),
+            open_folders: Box::new(move || windows.lock().unwrap().clone()),
             reading: Box::new(|| serde_json::json!({ "dayTheme": "white" })),
             assets: Box::new(|path| (path == "/assets/x.woff2").then(|| b"wOF2".to_vec())),
             seen: Box::new(|_| {}),
@@ -354,7 +349,7 @@ mod tests {
         };
         let remote = Arc::new(Remote::new(dir.join("remote.json"), record, "Test Mac".into(), hooks));
         let server = Server::start(remote.clone(), identity.server_config().unwrap(), &[IpAddr::V4(Ipv4Addr::LOCALHOST)], 0).await.unwrap();
-        Fixture { dir, remote, server: Some(server), fingerprint: identity.fingerprint(), approve, root }
+        Fixture { dir, remote, server: Some(server), fingerprint: identity.fingerprint(), open, root }
     }
 
     impl Fixture {
@@ -395,8 +390,7 @@ mod tests {
     }
 
     async fn paired(fixture: &Fixture) -> String {
-        let code = fixture.remote.open_pairing();
-        let body = serde_json::json!({ "code": code, "deviceName": "小米 14", "deviceId": "phone-aaaaaaaaaaaaaaaa" }).to_string();
+        let body = serde_json::json!({ "password": PASSWORD, "deviceName": "小米 14", "deviceId": "phone-aaaaaaaaaaaaaaaa" }).to_string();
         let (status, reply) = send(fixture.port(), &fixture.fingerprint, "pair", None, &body, PROTOCOL_VERSION).await.unwrap();
         assert_eq!(status, 200, "{}", String::from_utf8_lossy(&reply));
         let reply: PairReply = serde_json::from_slice(&reply).unwrap();
@@ -459,25 +453,46 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn pairing_needs_the_code_and_the_users_yes() {
+    async fn pairing_needs_the_password_and_stops_after_many_wrong_ones() {
         let fixture = fixture().await;
         let (port, pin) = (fixture.port(), fixture.fingerprint.clone());
-        let pair = |code: &str| serde_json::json!({ "code": code, "deviceName": "Pixel", "deviceId": "phone-bbbbbbbbbbbbbbbb" }).to_string();
-        assert_eq!(send(port, &pin, "pair", None, &pair("ABCDEFGHJK"), PROTOCOL_VERSION).await.unwrap(), (403, b"PAIRING_CLOSED".to_vec()));
-        let code = fixture.remote.open_pairing();
-        assert_eq!(send(port, &pin, "pair", None, &pair("ABCDEFGHJK"), PROTOCOL_VERSION).await.unwrap(), (403, b"PAIRING_DENIED".to_vec()));
-        fixture.approve.store(false, Ordering::SeqCst);
-        assert_eq!(send(port, &pin, "pair", None, &pair(&code), PROTOCOL_VERSION).await.unwrap(), (403, b"PAIRING_DENIED".to_vec()));
-        // The code was spent on the refused attempt.
-        fixture.approve.store(true, Ordering::SeqCst);
-        assert_eq!(send(port, &pin, "pair", None, &pair(&code), PROTOCOL_VERSION).await.unwrap(), (403, b"PAIRING_CLOSED".to_vec()));
-        let bad_name = serde_json::json!({ "code": fixture.remote.open_pairing(), "deviceName": "", "deviceId": "phone-bbbbbbbbbbbbbbbb" }).to_string();
+        let pair = |password: &str| serde_json::json!({ "password": password, "deviceName": "Pixel", "deviceId": "phone-bbbbbbbbbbbbbbbb" }).to_string();
+        assert_eq!(send(port, &pin, "pair", None, &pair("wrong"), PROTOCOL_VERSION).await.unwrap(), (403, b"WRONG_PASSWORD".to_vec()));
+        let bad_name = serde_json::json!({ "password": PASSWORD, "deviceName": "", "deviceId": "phone-bbbbbbbbbbbbbbbb" }).to_string();
         assert_eq!(send(port, &pin, "pair", None, &bad_name, PROTOCOL_VERSION).await.unwrap().0, 400);
         assert!(fixture.remote.record().devices.is_empty());
-        let saved = RemoteRecord::load(&fixture.dir.join("remote.json"));
-        assert!(saved.devices.is_empty());
         let key = paired(&fixture).await;
         assert!(RemoteRecord::load(&fixture.dir.join("remote.json")).device_for(&key).is_some());
+        assert!(!std::fs::read_to_string(fixture.dir.join("remote.json")).unwrap().contains(PASSWORD));
+
+        // Wrong passwords from anywhere lock pairing, even with the right one, until the lockout ends.
+        for _ in 0..pairing::MAX_FAILURES { assert_eq!(send(port, &pin, "pair", None, &pair("guess"), PROTOCOL_VERSION).await.unwrap().0, 403); }
+        assert_eq!(send(port, &pin, "pair", None, &pair(PASSWORD), PROTOCOL_VERSION).await.unwrap(), (429, b"TOO_MANY_REQUESTS".to_vec()));
+        // A phone already paired keeps reading.
+        assert_eq!(send(port, &pin, "info", Some(&key), "{}", PROTOCOL_VERSION).await.unwrap().0, 200);
+
+        fixture.remote.update(|record| record.password = None).unwrap();
+        fixture.remote.failures.lock().unwrap().clear();
+        assert_eq!(send(port, &pin, "pair", None, &pair(PASSWORD), PROTOCOL_VERSION).await.unwrap(), (403, b"PASSWORD_NOT_SET".to_vec()));
+        fs::remove_dir_all(&fixture.dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_open_in_mino_is_read_while_it_is_open() {
+        let fixture = fixture().await;
+        let key = paired(&fixture).await;
+        let (port, pin) = (fixture.port(), fixture.fingerprint.clone());
+        let open = fixture.dir.join("open");
+        fs::create_dir(&open).unwrap();
+        fs::write(open.join("a.md"), "open\n").unwrap();
+        let open = fs::canonicalize(open).unwrap();
+        *fixture.open.lock().unwrap() = vec![open.clone()];
+        let info: Info = serde_json::from_slice(&send(port, &pin, "info", Some(&key), "{}", PROTOCOL_VERSION).await.unwrap().1).unwrap();
+        let root = info.roots.iter().find(|root| root.open).unwrap().id.clone();
+        let file = format!(r#"{{"root":"{root}","path":"a.md"}}"#);
+        assert_eq!(send(port, &pin, "file", Some(&key), &file, PROTOCOL_VERSION).await.unwrap().0, 200);
+        fixture.open.lock().unwrap().clear();
+        assert_eq!(send(port, &pin, "file", Some(&key), &file, PROTOCOL_VERSION).await.unwrap(), (403, b"OUT_OF_SCOPE".to_vec()));
         fs::remove_dir_all(&fixture.dir).unwrap();
     }
 

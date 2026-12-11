@@ -1,24 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ComputerView, Entry, Info, ListPage, ReaderApi, RemoteDocument, Root, SearchHit, SearchResults } from './api'
+import type { ComputerView, Entry, Info, ListPage, Nearby, OfflineEntry, ReaderApi, RemoteDocument, Root, SearchHit, SearchResults } from './api'
 import { forgetComputer, isAway, knownInfos, placeKey, recentFiles, rememberInfo, rememberRecent, type Recent } from './memory'
 
 /**
- * Mino Reader's state (T144, T146): the paired computers, the files read lately, the screen stack (home › computer ›
- * folder › file) and what each screen has loaded. The phone's back gesture walks the stack through the page's history.
+ * Mino Reader's state (T144, T146, T148): the paired computers and whether each answers now, the Macs on the
+ * Wi-Fi to pair with, the files read lately, the screen stack (home › folder tree › file, and the offline
+ * documents) and what each screen has loaded. The phone's back gesture walks the stack through the page's history.
  */
 export type Screen =
   | { kind: 'home' }
-  | { kind: 'computer'; id: string }
-  | { kind: 'folder'; id: string; root: Root; path: string }
+  | { kind: 'folder'; id: string; root: Root }
   | { kind: 'file'; id: string; root: Root; path: string }
+  | { kind: 'offline' }
 
-export type Listing = { key: string; entries: Entry[]; nextOffset: number | null; loading: boolean }
+/** One folder of a tree, as far as it has been listed. */
+export type Branch = { entries: Entry[]; nextOffset: number | null; loading: boolean }
+/** A shared folder's tree: its folders listed so far, by path (`''` is the top), and the ones open. */
+export type Tree = { key: string; branches: Record<string, Branch>; expanded: string[] }
+/** Whether a paired computer answers: `away` carries the code it failed with. */
+export type Reach = { state: 'connecting' } | { state: 'online' } | { state: 'away'; code: string }
 /**
  * The file on screen: `saved` is when its offline copy was kept, when the computer was away and that copy is shown;
  * `changed` says the computer's file is no longer the one shown.
  */
 export type Opened = { key: string; document: RemoteDocument | null; saved: number | null; changed: boolean }
-/** A search in a shared folder, from the folder screen it was made on. */
+/** A search in a shared folder, from the tree it was made on. */
 export type Found = { key: string; query: string; results: SearchResults | null }
 /** How long to wait before watching a file again after the computer did not answer. */
 const WATCH_RETRY_MS = 10_000
@@ -27,24 +33,58 @@ const COPY_AFTER_MS = 2500
 
 export const join = (path: string, name: string) => path ? `${path}/${name}` : name
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-const keyOf = (screen: Screen) => screen.kind === 'folder' || screen.kind === 'file' ? placeKey(screen.id, screen.root.id, screen.path) : screen.kind === 'computer' ? screen.id : ''
+export const parentOf = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+const keyOf = (screen: Screen) => screen.kind === 'folder' ? placeKey(screen.id, screen.root.id, '') : screen.kind === 'file' ? placeKey(screen.id, screen.root.id, screen.path) : screen.kind
 
 export function useReader(api: ReaderApi) {
   const [computers, setComputers] = useState<ComputerView[]>([])
+  const [reach, setReach] = useState<Record<string, Reach>>({})
+  const [nearby, setNearby] = useState<Nearby[] | null>(null)
+  const [looking, setLooking] = useState(false)
   const [stack, setStack] = useState<Screen[]>([{ kind: 'home' }])
   const [infos, setInfos] = useState<Record<string, Info>>(knownInfos)
   const [recent, setRecent] = useState<Recent[]>(recentFiles)
-  const [listing, setListing] = useState<Listing | null>(null)
+  const [tree, setTree] = useState<Tree | null>(null)
   const [opened, setOpened] = useState<Opened | null>(null)
   const [found, setFound] = useState<Found | null>(null)
+  const [offline, setOffline] = useState<OfflineEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pairing, setPairing] = useState(false)
-  const [connecting, setConnecting] = useState<string | null>(null)
   const stackRef = useRef(stack)
   stackRef.current = stack
+  const treeRef = useRef(tree)
+  treeRef.current = tree
   const screen = stack[stack.length - 1]
 
-  useEffect(() => { void api.computers().then(setComputers, (reason: unknown) => setError(String(reason))) }, [api])
+  /** Asks a computer who it is: the folders it shares now. Done for every paired one when the app starts. */
+  async function connect(id: string) {
+    setReach((current) => ({ ...current, [id]: { state: 'connecting' } }))
+    try {
+      const info = await api.request<Info>(id, 'info', {})
+      setInfos((current) => ({ ...current, [id]: info }))
+      rememberInfo(id, info)
+      setReach((current) => ({ ...current, [id]: { state: 'online' } }))
+      setComputers(await api.computers())
+    } catch (reason) {
+      setReach((current) => ({ ...current, [id]: { state: 'away', code: String(reason) } }))
+    }
+  }
+
+  async function lookAround() {
+    setLooking(true)
+    try { setNearby(await api.nearby()) } catch { setNearby([]) } finally { setLooking(false) }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const paired = await api.computers()
+        setComputers(paired)
+        paired.forEach((computer) => void connect(computer.id))
+      } catch (reason) { setError(String(reason)) }
+      void lookAround()
+    })()
+  }, [api])
 
   // The back gesture goes back a screen: each screen pushed is an entry in the page's history.
   useEffect(() => {
@@ -64,57 +104,59 @@ export function useReader(api: ReaderApi) {
     setStack((current) => [...current, next])
     window.history.pushState({ depth: stackRef.current.length }, '')
   }
+  /** Puts another file in place of the one on screen (the next or previous one): back still goes to the tree. */
+  function replace(next: Screen) {
+    setError(null)
+    if (next.kind === 'file') setOpened(null)
+    setStack((current) => [...current.slice(0, -1), next])
+  }
   const back = () => { if (stackRef.current.length > 1) window.history.back() }
 
-  async function pairWith(text: string) {
+  /** Pairs with a Mac by its password, then reads what it shares. */
+  async function pair(address: string, password: string): Promise<boolean> {
     setPairing(true)
     setError(null)
     try {
-      const computer = await api.pair(text.trim())
+      const computer = await api.pair(address.trim(), password)
       setComputers(await api.computers())
-      await openComputer(computer.id)
-    } catch (reason) { setError(String(reason)) } finally { setPairing(false) }
+      setNearby((current) => current?.map((mac) => mac.id === computer.id ? { ...mac, paired: true } : mac) ?? current)
+      await connect(computer.id)
+      return true
+    } catch (reason) { setError(String(reason)); return false } finally { setPairing(false) }
   }
 
-  async function scanAndPair() {
-    setError(null)
-    try {
-      const text = await api.scan()
-      if (text !== null) await pairWith(text)
-    } catch (reason) { setError(String(reason)) }
-  }
-
-  async function openComputer(id: string) {
-    setConnecting(id)
-    setError(null)
-    try {
-      const info = await api.request<Info>(id, 'info', {})
-      setInfos((current) => ({ ...current, [id]: info }))
-      rememberInfo(id, info)
-      setComputers(await api.computers())
-      push({ kind: 'computer', id })
-    } catch (reason) { setError(String(reason)) } finally { setConnecting(null) }
-  }
-
-  async function loadListing(target: Extract<Screen, { kind: 'folder' }>, offset: number) {
+  // A shared folder's tree loads a folder the first time it is opened, a page at a time.
+  async function loadBranch(target: Extract<Screen, { kind: 'folder' }>, path: string, offset: number) {
     const key = keyOf(target)
-    setListing((current) => current?.key === key ? { ...current, loading: true } : { key, entries: [], nextOffset: null, loading: true })
+    const update = (change: (branch: Branch | undefined) => Branch) => setTree((current) => {
+      const base = current?.key === key ? current : { key, branches: {}, expanded: [] }
+      return { ...base, branches: { ...base.branches, [path]: change(base.branches[path]) } }
+    })
+    update((branch) => ({ entries: offset === 0 ? [] : branch?.entries ?? [], nextOffset: branch?.nextOffset ?? null, loading: true }))
     try {
-      const page = await api.request<ListPage>(target.id, 'list', { root: target.root.id, path: target.path, offset })
-      setListing((current) => current?.key !== key ? current : { key, entries: offset === 0 ? page.entries : [...current.entries, ...page.entries], nextOffset: page.nextOffset, loading: false })
+      const page = await api.request<ListPage>(target.id, 'list', { root: target.root.id, path, offset })
+      update((branch) => ({ entries: offset === 0 ? page.entries : [...(branch?.entries ?? []), ...page.entries], nextOffset: page.nextOffset, loading: false }))
     } catch (reason) {
       setError(String(reason))
-      setListing((current) => current?.key === key ? { ...current, loading: false } : current)
+      update((branch) => ({ entries: branch?.entries ?? [], nextOffset: branch?.nextOffset ?? null, loading: false }))
     }
+  }
+
+  function toggle(path: string) {
+    if (screen.kind !== 'folder') return
+    const current = treeRef.current
+    const open = current?.expanded.includes(path) ?? false
+    setTree((tree) => tree && { ...tree, expanded: open ? tree.expanded.filter((other) => other !== path) : [...tree.expanded, path] })
+    if (!open && !current?.branches[path]) void loadBranch(screen, path, 0)
   }
 
   /** A file from the computer, or its offline copy when the computer is away; either way it goes to the recent list. */
   async function loadFile(target: Extract<Screen, { kind: 'file' }>) {
     const key = keyOf(target)
     setOpened({ key, document: null, saved: null, changed: false })
+    const computer = infos[target.id]?.name ?? computers.find((known) => known.id === target.id)?.name ?? ''
     const show = (document: RemoteDocument, saved: number | null) => {
       setOpened((current) => current?.key === key ? { key, document, saved, changed: false } : current)
-      const computer = infos[target.id]?.name ?? computers.find((known) => known.id === target.id)?.name ?? ''
       setRecent(rememberRecent({ id: target.id, computer, root: target.root, path: target.path, at: Date.now() }))
     }
     let answered = false
@@ -123,11 +165,13 @@ export function useReader(api: ReaderApi) {
       void api.offline(target.id, target.root.id, target.path).then((copy) => { if (copy && !answered) { copyShown = true; show(copy.document, copy.saved) } }, () => undefined)
     }, COPY_AFTER_MS)
     try {
-      const document = await api.request<RemoteDocument>(target.id, 'file', { root: target.root.id, path: target.path })
+      const document = await api.request<RemoteDocument>(target.id, 'file', { root: target.root.id, path: target.path }, { computer, rootName: target.root.name })
       answered = true
+      setReach((current) => ({ ...current, [target.id]: { state: 'online' } }))
       show(document, null)
     } catch (reason) {
       answered = true
+      if (isAway(reason)) setReach((current) => ({ ...current, [target.id]: { state: 'away', code: String(reason) } }))
       if (copyShown && isAway(reason)) return
       const copy = isAway(reason) ? await api.offline(target.id, target.root.id, target.path).catch(() => null) : null
       if (copy) show(copy.document, copy.saved)
@@ -135,11 +179,16 @@ export function useReader(api: ReaderApi) {
     } finally { window.clearTimeout(meanwhile) }
   }
 
-  // Each folder or file screen loads what it shows when it comes to the front, also after going back to it.
+  async function loadOffline() {
+    try { setOffline(await api.offlineList()) } catch (reason) { setError(String(reason)) }
+  }
+
+  // Each screen loads what it shows when it comes to the front, also after going back to it.
   const screenKey = keyOf(screen)
   useEffect(() => {
-    if (screen.kind === 'folder' && listing?.key !== screenKey) void loadListing(screen, 0)
+    if (screen.kind === 'folder' && treeRef.current?.key !== screenKey) { setTree({ key: screenKey, branches: {}, expanded: [] }); void loadBranch(screen, '', 0) }
     if (screen.kind === 'file' && opened?.key !== screenKey) void loadFile(screen)
+    if (screen.kind === 'offline') void loadOffline()
   }, [screenKey])
 
   // While a file read from the computer is on screen, the computer is asked to say when it changes (`watch` answers
@@ -162,7 +211,7 @@ export function useReader(api: ReaderApi) {
     return () => { live = false }
   }, [screenKey, watched?.revision])
 
-  /** Searches the shared folder of the folder on screen; the computer does the searching. */
+  /** Searches the shared folder on screen; the computer does the searching. */
   async function search(query: string) {
     if (screen.kind !== 'folder' || !query.trim()) return
     const key = screenKey
@@ -179,16 +228,24 @@ export function useReader(api: ReaderApi) {
     if (screen.kind === 'folder') push({ kind: 'file', id: screen.id, root: screen.root, path: hit.path })
   }
   function openRecent(file: Recent) { push({ kind: 'file', id: file.id, root: file.root, path: file.path }) }
+  function openCopy(entry: OfflineEntry) { push({ kind: 'file', id: entry.id, root: { id: entry.root, name: entry.rootName }, path: entry.path }) }
+  function openRoot(id: string, root: Root) { push({ kind: 'folder', id, root }) }
+  function openFile(path: string) { if (screen.kind === 'folder') push({ kind: 'file', id: screen.id, root: screen.root, path }) }
 
-  function openRoot(id: string, root: Root) { push({ kind: 'folder', id, root, path: '' }) }
-  function openEntry(entry: Entry) {
-    if (screen.kind !== 'folder') return
-    const path = join(screen.path, entry.name)
-    push(entry.directory ? { kind: 'folder', id: screen.id, root: screen.root, path } : { kind: 'file', id: screen.id, root: screen.root, path })
+  /** The files beside the one on screen, in the order its folder lists them, as far as the tree has loaded it. */
+  function siblings(): { previous: string | null; next: string | null } {
+    if (screen.kind !== 'file' || treeRef.current?.key !== placeKey(screen.id, screen.root.id, '')) return { previous: null, next: null }
+    const folder = parentOf(screen.path)
+    const files = (treeRef.current.branches[folder]?.entries ?? []).filter((entry) => !entry.directory).map((entry) => join(folder, entry.name))
+    const index = files.indexOf(screen.path)
+    if (index < 0) return { previous: null, next: null }
+    return { previous: files[index - 1] ?? null, next: files[index + 1] ?? null }
   }
+  function openSibling(path: string) { if (screen.kind === 'file') replace({ ...screen, path }) }
+
   function retry() {
     setError(null)
-    if (screen.kind === 'folder') void loadListing(screen, 0)
+    if (screen.kind === 'folder') void loadBranch(screen, '', 0)
     if (screen.kind === 'file') void loadFile(screen)
   }
 
@@ -198,28 +255,41 @@ export function useReader(api: ReaderApi) {
       setRecent(forgetComputer(id))
       setInfos(({ [id]: _gone, ...others }) => others)
       setComputers(await api.computers())
+      setNearby((current) => current?.map((mac) => mac.id === id ? { ...mac, paired: false } : mac) ?? current)
       if (stackRef.current.length > 1) window.history.go(-(stackRef.current.length - 1))
     } catch (reason) { setError(String(reason)) }
   }
 
   async function setAddress(id: string, address: string) {
-    setConnecting(id)
     setError(null)
     try {
       await api.setAddress(id, address)
       setComputers(await api.computers())
-      await openComputer(id)
-    } catch (reason) { setError(String(reason)); setConnecting(null) }
+      await connect(id)
+    } catch (reason) { setError(String(reason)) }
   }
 
+  async function deleteCopies(entries: OfflineEntry[]) {
+    try {
+      await api.offlineDelete(entries.map(({ id, root, path }) => ({ id, root, path })))
+      await loadOffline()
+    } catch (reason) { setError(String(reason)) }
+  }
+  async function clearCopies() {
+    try { await api.offlineClear(); await loadOffline() } catch (reason) { setError(String(reason)) }
+  }
+
+  const currentTree = screen.kind === 'folder' && tree?.key === screenKey ? tree : null
   return {
-    computers, recent, screen, depth: stack.length, infos, listing: screen.kind === 'folder' && listing?.key === screenKey ? listing : null,
+    computers, reach, nearby, looking, recent, screen, depth: stack.length, infos, tree: currentTree,
     opened: screen.kind === 'file' && opened?.key === screenKey ? opened : null,
     found: screen.kind === 'folder' && found?.key === screenKey ? found : null,
-    error, pairing, connecting,
-    back, scanAndPair, pairWith, openComputer, openRoot, openEntry, openRecent, openHit, search, retry, forget, setAddress,
+    offline, error, pairing,
+    back, pair, connect, lookAround, openRoot, toggle, openFile, openRecent, openCopy, openHit, search, retry, forget, setAddress, siblings, openSibling,
+    deleteCopies, clearCopies,
+    openOffline: () => push({ kind: 'offline' }),
     clearSearch: () => setFound(null),
-    loadMore: () => { if (screen.kind === 'folder' && listing?.nextOffset != null) void loadListing(screen, listing.nextOffset) },
+    loadMore: (path: string) => { if (screen.kind === 'folder' && tree?.branches[path]?.nextOffset != null) void loadBranch(screen, path, tree.branches[path].nextOffset!) },
     dismissError: () => setError(null),
   }
 }

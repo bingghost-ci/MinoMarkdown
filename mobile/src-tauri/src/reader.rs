@@ -1,23 +1,23 @@
-//! What the page asks of the Rust side (T144): pairing with a Mac from its QR code, the paired Macs, and reading
-//! from one of them. The page never sees a key or an address it did not type; it names a Mac by its id and an
-//! operation from a fixed, read-only list.
+//! What the page asks of the Rust side (T144, T148): the Macs on the Wi-Fi, pairing with one by the password set on
+//! it, the paired Macs, reading from one of them, and the offline copies. The page never sees a key or a
+//! certificate; it names a Mac by its id and an operation from a fixed, read-only list.
 
 use crate::client::{self, Endpoint, UNREACHABLE};
-use crate::offline::{self, Kind, Offline};
+use crate::offline::{self, Listed, Meta, Offline};
 use crate::store::{self, Computer, Record};
-use mino_remote_protocol::{PairReply, PairRequest, Pairing, PROTOCOL_VERSION};
+use mino_remote_protocol::{PairReply, PairRequest, DEFAULT_PORT};
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// The Mac waits up to two minutes for the user to answer its dialog, so pairing may take that long.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(150);
+/// Pairing: the Mac checks the password with a slow hash.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 /// Long enough for `watch`, which answers after 25 s with nothing.
 const WATCH_TIMEOUT: Duration = Duration::from_secs(40);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long trying a place may take when looking for a Mac.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
-/// How long Bonjour is asked when the known addresses fail.
+/// How long Bonjour is asked when the known addresses fail, and when the page looks for Macs to pair with.
 const DISCOVERY_SECONDS: u32 = 3;
 /// What the page may ask a Mac. All are read-only; pairing has its own command. The first answer JSON, the second
 /// the bytes of a file (a piece of a PDF, an image a document shows).
@@ -57,15 +57,15 @@ pub fn sealer<R: Runtime>(_app: &AppHandle<R>) -> Box<dyn Sealer> {
     Box::new(Unsealed)
 }
 
-/// Looks for Macs with Bonjour, as `(id, address, port)`; blocks for seconds. Tests give their own.
-pub type Finder = Arc<dyn Fn() -> Vec<(String, String, u16)> + Send + Sync>;
+/// Looks for Macs with Bonjour, as `(id, name, address, port)`; blocks for seconds. Tests give their own.
+pub type Finder = Arc<dyn Fn() -> Vec<(String, String, String, u16)> + Send + Sync>;
 
 /// The Macs Bonjour finds now. Nothing off Android.
-fn discover<R: Runtime>(_app: &AppHandle<R>) -> Vec<(String, String, u16)> {
+fn discover<R: Runtime>(_app: &AppHandle<R>) -> Vec<(String, String, String, u16)> {
     #[cfg(target_os = "android")]
     {
         let found = _app.state::<mino_reader_device::Device<R>>().discover(DISCOVERY_SECONDS, mino_remote_protocol::SERVICE_TYPE).unwrap_or_default();
-        return found.into_iter().flat_map(|mac| mac.addresses.into_iter().map(move |address| (mac.id.clone(), address, mac.port))).collect();
+        return found.into_iter().flat_map(|mac| mac.addresses.into_iter().map(move |address| (mac.id.clone(), mac.name.clone(), address, mac.port))).collect();
     }
     #[cfg(not(target_os = "android"))]
     { let _ = DISCOVERY_SECONDS; Vec::new() }
@@ -104,8 +104,29 @@ pub struct OfflineCopy { pub saved: u64, pub document: serde_json::Value }
 #[serde(rename_all = "camelCase")]
 pub struct ComputerView { pub id: String, pub name: String, pub address: Option<String> }
 
+/// A Mac Bonjour finds on the Wi-Fi now: `address` is the one to pair at, `paired` whether this phone already is.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Nearby { pub id: String, pub name: String, pub address: String, pub paired: bool }
+
+/// What the page tells about a document it reads, for the list of offline copies: the Mac's and the folder's names.
+#[derive(serde::Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Label { pub computer: String, pub root_name: String }
+
+/// A document copy named by the page, to delete.
+#[derive(serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Place { pub id: String, pub root: String, pub path: String }
+
+/// An address as the page shows it and the user types it: `[v6]:port` for IPv6.
+fn address_text(address: &str, port: u16) -> String { if address.contains(':') { format!("[{address}]:{port}") } else { format!("{address}:{port}") } }
+
+/// A name from the Mac or the page, cut to what a list shows, without control characters.
+fn plain_name(name: &str) -> String { name.chars().filter(|character| !character.is_control()).take(80).collect() }
+
 fn view_of(computer: &Computer) -> ComputerView {
-    let address = computer.last_address.as_ref().map(|address| if address.contains(':') { format!("[{address}]:{}", computer.last_port.unwrap_or(computer.port)) } else { format!("{address}:{}", computer.last_port.unwrap_or(computer.port)) });
+    let address = computer.last_address.as_ref().map(|address| address_text(address, computer.last_port.unwrap_or(computer.port)));
     ComputerView { id: computer.id.clone(), name: computer.name.clone(), address }
 }
 
@@ -129,36 +150,41 @@ impl Reader {
 
     pub fn computers(&self) -> Vec<ComputerView> { self.record.lock().map(|record| record.computers.iter().map(view_of).collect()).unwrap_or_default() }
 
-    /// Pairs with the Mac a QR code names: tries its addresses in turn, sends the code and this phone's name, and
-    /// waits for the user to say yes on the Mac. The certificate must be the one the code named.
-    pub async fn pair(&self, text: &str, name: String, sealer: &dyn Sealer) -> Result<ComputerView, String> {
-        let pairing = Pairing::decode(text).ok_or("INVALID_PAIRING")?;
-        if pairing.protocol > PROTOCOL_VERSION { return Err("UPGRADE_MOBILE".into()); }
-        if pairing.protocol < PROTOCOL_VERSION { return Err("UPGRADE_DESKTOP".into()); }
+    /// Pairs with the Mac at `typed` (an address, with or without its port) by the password set on it. The Mac's
+    /// certificate is taken as it presents it, and trusted alone from then on. Pairing again with a Mac already
+    /// paired replaces what was kept (a new key, and the certificate it has now).
+    pub async fn pair(&self, typed: &str, password: &str, name: String, sealer: &dyn Sealer) -> Result<ComputerView, String> {
+        let (address, port) = store::parse_address(typed, DEFAULT_PORT)?;
+        if !mino_remote_protocol::valid_password(password) { return Err("WRONG_PASSWORD".into()); }
         let device_id = self.record.lock().map_err(|_| "IO_ERROR")?.device_id.clone();
-        let request = serde_json::to_vec(&PairRequest { code: pairing.code.clone(), device_name: name, device_id }).map_err(|_| "IO_ERROR")?;
-        let mut last_error = UNREACHABLE.to_owned();
-        for address in &pairing.addresses {
-            let endpoint = Endpoint { address: address.clone(), port: pairing.port, fingerprint: pairing.fingerprint.clone() };
-            match client::post(&endpoint, "pair", None, request.clone(), PAIR_TIMEOUT).await {
-                Ok(answer) => {
-                    let reply: PairReply = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
-                    if !valid_reply(&reply) { return Err("IO_ERROR".into()); }
-                    let computer = Computer {
-                        id: reply.computer_id.clone(), name: reply.computer_name, addresses: pairing.addresses.clone(), port: pairing.port,
-                        fingerprint: pairing.fingerprint.clone(), key: sealer.seal(&reply.key)?, last_address: Some(address.clone()), last_port: Some(pairing.port), manual: None, paired_at: now_seconds(),
-                    };
-                    let view = view_of(&computer);
-                    self.update(|record| record.put(computer))?;
-                    if let Ok(mut live) = self.live.lock() { live.insert(reply.computer_id, (endpoint, reply.key)); }
-                    return Ok(view);
-                }
-                // Another address may be the one this network reaches; any other answer is the Mac's.
-                Err(code) if code == UNREACHABLE || code == client::CERTIFICATE_MISMATCH => last_error = code,
-                Err(code) => return Err(code),
+        let request = serde_json::to_vec(&PairRequest { password: password.to_owned(), device_name: name, device_id }).map_err(|_| "IO_ERROR")?;
+        let (answer, fingerprint) = client::post_first(&address, port, "pair", request, PAIR_TIMEOUT).await?;
+        let reply: PairReply = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
+        if !valid_reply(&reply) { return Err("IO_ERROR".into()); }
+        let computer = Computer {
+            id: reply.computer_id.clone(), name: reply.computer_name, addresses: vec![address.clone()], port,
+            fingerprint: fingerprint.clone(), key: sealer.seal(&reply.key)?, last_address: Some(address.clone()), last_port: Some(port), manual: None, paired_at: now_seconds(),
+        };
+        let view = view_of(&computer);
+        self.update(|record| record.put(computer))?;
+        if let Ok(mut live) = self.live.lock() { live.insert(reply.computer_id, (Endpoint { address, port, fingerprint }, reply.key)); }
+        Ok(view)
+    }
+
+    /// The Macs Bonjour finds now, one entry each, at an IPv4 address when it has one.
+    pub async fn nearby(&self, finder: Finder) -> Vec<Nearby> {
+        let found = tauri::async_runtime::spawn_blocking(move || finder()).await.unwrap_or_default();
+        let paired: Vec<String> = self.computers().into_iter().map(|computer| computer.id).collect();
+        let mut nearby: Vec<Nearby> = Vec::new();
+        for (id, name, address, port) in found {
+            if !mino_remote_protocol::valid_id(&id) { continue; }
+            let text = address_text(&address, port);
+            match nearby.iter_mut().find(|known| known.id == id) {
+                Some(known) => if known.address.starts_with('[') && !address.contains(':') { known.address = text; },
+                None => nearby.push(Nearby { paired: paired.contains(&id), id, name: plain_name(&name), address: text }),
             }
         }
-        Err(last_error)
+        nearby
     }
 
     pub fn forget(&self, id: &str) -> Result<(), String> {
@@ -193,7 +219,7 @@ impl Reader {
             // Bonjour only when what is known fails: it takes seconds.
             let found: Vec<(String, u16)> = if round == 0 { Vec::new() } else {
                 let (finder, wanted) = (finder.clone(), computer.id.clone());
-                tauri::async_runtime::spawn_blocking(move || finder()).await.unwrap_or_default().into_iter().filter(|(found, ..)| *found == wanted).map(|(_, address, port)| (address, port)).collect()
+                tauri::async_runtime::spawn_blocking(move || finder()).await.unwrap_or_default().into_iter().filter(|(found, ..)| *found == wanted).map(|(_, _, address, port)| (address, port)).collect()
             };
             for (address, port) in store::candidates(&computer, &found) {
                 if tried.contains(&(address.clone(), port)) { continue; }
@@ -213,29 +239,41 @@ impl Reader {
         Err(last_error)
     }
 
-    /// One read-only request to a Mac, its answer read as JSON.
-    pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
+    /// One read-only request to a Mac, its answer read as JSON. `label` names the Mac and the folder of a
+    /// document read, for the list of offline copies.
+    pub async fn request(&self, finder: Finder, id: &str, operation: &str, body: &serde_json::Value, label: Option<Label>, sealer: &dyn Sealer) -> Result<serde_json::Value, String> {
         if !OPERATIONS.contains(&operation) { return Err("INVALID_REQUEST".into()); }
         let answer = self.exchange(finder, id, operation, serde_json::to_vec(body).map_err(|_| "INVALID_REQUEST")?, sealer).await?;
         let value: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|_| "IO_ERROR")?;
         // A document with text is kept for reading offline; a PDF is read a piece at a time and is not.
         if let (true, Some(root), Some(path)) = (operation == "file" && value["text"].is_string(), body["root"].as_str(), body["path"].as_str()) {
-            if let Ok(copy) = serde_json::to_vec(&OfflineCopy { saved: now_seconds(), document: value.clone() }) { self.offline.keep(id, Kind::Document, &[root, path], &copy); }
+            let saved = now_seconds();
+            let label = label.unwrap_or_default();
+            let computer = if label.computer.trim().is_empty() { self.computer(id).map(|computer| computer.name).unwrap_or_default() } else { plain_name(&label.computer) };
+            let meta = Meta { id: id.to_owned(), computer, root: root.to_owned(), root_name: plain_name(&label.root_name), path: path.to_owned(), saved };
+            if let Ok(copy) = serde_json::to_vec(&OfflineCopy { saved, document: value.clone() }) { self.offline.keep_document(&meta, &copy); }
         }
         Ok(value)
     }
 
     /// The copy of a document kept when it was last read, for when its Mac is away.
     pub fn offline_document(&self, id: &str, root: &str, path: &str) -> Option<OfflineCopy> {
-        serde_json::from_slice(&self.offline.read(id, Kind::Document, &[root, path])?).ok()
+        serde_json::from_slice(&self.offline.read_document(id, root, path)?).ok()
     }
 
-    /// An image a document shows, kept for reading offline; from that copy when the Mac is away.
-    pub async fn image(&self, finder: Finder, id: &str, root: &str, path: &str, sealer: &dyn Sealer) -> Result<Vec<u8>, String> {
+    pub fn offline_list(&self) -> Vec<Listed> { self.offline.list() }
+
+    pub fn offline_delete(&self, places: Vec<Place>) { self.offline.delete(&places.into_iter().map(|place| (place.id, place.root, place.path)).collect::<Vec<_>>()) }
+
+    pub fn offline_clear(&self) { self.offline.clear() }
+
+    /// An image the document `owner` shows, kept for reading offline with that document; from that copy when the
+    /// Mac is away.
+    pub async fn image(&self, finder: Finder, id: &str, root: &str, owner: &str, path: &str, sealer: &dyn Sealer) -> Result<Vec<u8>, String> {
         let body = serde_json::to_value(mino_remote_protocol::FileRequest { root: root.to_owned(), path: path.to_owned() }).map_err(|_| "INVALID_REQUEST")?;
         match self.bytes(finder, id, "image", &body, sealer).await {
-            Ok(bytes) => { self.offline.keep(id, Kind::Image, &[root, path], &bytes); Ok(bytes) }
-            Err(code) if away(&code) => self.offline.read(id, Kind::Image, &[root, path]).ok_or(code),
+            Ok(bytes) => { self.offline.keep_image(id, root, owner, path, &bytes); Ok(bytes) }
+            Err(code) if away(&code) => self.offline.read_image(id, root, owner, path).ok_or(code),
             Err(code) => Err(code),
         }
     }
@@ -304,12 +342,17 @@ fn cached_asset_name(path: &str) -> Option<&str> {
 #[tauri::command]
 pub fn reader_computers(reader: tauri::State<'_, Reader>) -> Vec<ComputerView> { reader.computers() }
 
+/// Pairs with the Mac at an address (from `reader_nearby`, or typed) by the password set on it.
 #[tauri::command]
-pub async fn reader_pair<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, text: String) -> Result<ComputerView, String> {
+pub async fn reader_pair<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, address: String, password: String) -> Result<ComputerView, String> {
     let name = { let app = app.clone(); tauri::async_runtime::spawn_blocking(move || device_name(&app)).await.unwrap_or_else(|_| "Android".into()) };
     let sealer = sealer(&app);
-    reader.pair(&text, name, sealer.as_ref()).await
+    reader.pair(&address, &password, name, sealer.as_ref()).await
 }
+
+/// The Macs on the Wi-Fi now; takes a few seconds.
+#[tauri::command]
+pub async fn reader_nearby<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>) -> Result<Vec<Nearby>, String> { Ok(reader.nearby(finder(&app)).await) }
 
 #[tauri::command]
 pub fn reader_forget(reader: tauri::State<'_, Reader>, id: String) -> Result<(), String> { reader.forget(&id) }
@@ -321,9 +364,9 @@ pub async fn reader_set_address<R: Runtime>(app: AppHandle<R>, reader: tauri::St
 }
 
 #[tauri::command]
-pub async fn reader_request<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, operation: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn reader_request<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, operation: String, body: serde_json::Value, label: Option<Label>) -> Result<serde_json::Value, String> {
     let sealer = sealer(&app);
-    reader.request(finder(&app), &id, &operation, &body, sealer.as_ref()).await
+    reader.request(finder(&app), &id, &operation, &body, label, sealer.as_ref()).await
 }
 
 /// A piece of a PDF the Mac shares, which must still be the revision the page read.
@@ -336,17 +379,31 @@ pub async fn reader_range<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_
 }
 
 /// An image a document shows: `reference` is the decoded address written in `document`, read against its folder
-/// by the protocol's own rule, so it cannot name anything outside the shared folder.
+/// by the protocol's own rule, so it cannot name anything outside the shared folder. `owner` is the document shown,
+/// whose offline copy the image is kept with.
 #[tauri::command]
-pub async fn reader_image<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, root: String, document: String, reference: String) -> Result<tauri::ipc::Response, String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn reader_image<R: Runtime>(app: AppHandle<R>, reader: tauri::State<'_, Reader>, id: String, root: String, document: String, reference: String, owner: String) -> Result<tauri::ipc::Response, String> {
     let path = mino_remote_protocol::resolve_reference(&document, &reference).ok_or("OUT_OF_SCOPE")?;
     let sealer = sealer(&app);
-    reader.image(finder(&app), &id, &root, &path, sealer.as_ref()).await.map(tauri::ipc::Response::new)
+    reader.image(finder(&app), &id, &root, &owner, &path, sealer.as_ref()).await.map(tauri::ipc::Response::new)
 }
 
 /// The offline copy of a document (T146), asked for after the Mac did not answer.
 #[tauri::command]
 pub fn reader_offline(reader: tauri::State<'_, Reader>, id: String, root: String, path: String) -> Option<OfflineCopy> { reader.offline_document(&id, &root, &path) }
+
+/// The offline copies, newest first (T148).
+#[tauri::command]
+pub fn reader_offline_list(reader: tauri::State<'_, Reader>) -> Vec<Listed> { reader.offline_list() }
+
+/// Deletes the offline copies of these documents, with their images.
+#[tauri::command]
+pub fn reader_offline_delete(reader: tauri::State<'_, Reader>, places: Vec<Place>) { reader.offline_delete(places) }
+
+/// Deletes every offline copy.
+#[tauri::command]
+pub fn reader_offline_clear(reader: tauri::State<'_, Reader>) { reader.offline_clear() }
 
 /// A font, a paper layer or a PDF data file: from the app itself when it carries it, else from the cache or the Mac `id`.
 #[tauri::command]
@@ -375,13 +432,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const MAC: &str = "0123456789abcdef01234567";
+    const PASSWORD: &str = "书房 1234";
 
-    /// A Mac that pairs a phone sending `code`, then answers `info` and `list` to its key only. `removed` makes it
-    /// forget the phone, as the settings page does.
+    /// A Mac that pairs a phone sending `PASSWORD`, then answers `info` and `list` to its key only. `removed` makes
+    /// it forget the phone, as the settings page does.
     async fn mac(removed: Arc<AtomicBool>) -> (u16, String) {
         fake::serve(move |request| match request.operation.as_str() {
-            "pair" if request.body.contains("\"code\":\"ABCDEFGHJK\"") && request.body.contains("\"deviceName\":\"Pixel 6\"") => (200, format!(r#"{{"key":"secret-key","computerId":"{MAC}","computerName":"书房的 Mac"}}"#)),
-            "pair" => (403, "PAIRING_DENIED".into()),
+            "pair" if request.body.contains(&format!("\"password\":\"{PASSWORD}\"")) && request.body.contains("\"deviceName\":\"Pixel 6\"") => (200, format!(r#"{{"key":"secret-key","computerId":"{MAC}","computerName":"书房的 Mac"}}"#)),
+            "pair" => (403, "WRONG_PASSWORD".into()),
             _ if request.key.as_deref() != Some("secret-key") || removed.load(Ordering::SeqCst) => (401, "UNAUTHORIZED".into()),
             "info" => (200, r#"{"name":"书房的 Mac","roots":[]}"#.into()),
             "list" => (200, format!(r#"{{"echo":{}}}"#, request.body)),
@@ -393,75 +451,96 @@ mod tests {
         }).await
     }
 
-    fn pairing(port: u16, fingerprint: &str, addresses: &[&str]) -> String {
-        Pairing { protocol: PROTOCOL_VERSION, name: "书房的 Mac".into(), addresses: addresses.iter().map(|address| address.to_string()).collect(), port, fingerprint: fingerprint.into(), code: "ABCDEFGHJK".into() }.encode()
-    }
-
     fn reader(name: &str) -> (Reader, PathBuf) {
         let directory = std::env::temp_dir().join(format!("mino-reader-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         (Reader::open(directory.clone()), directory)
     }
     fn nothing_found() -> Finder { Arc::new(Vec::new) }
+    async fn paired(reader: &Reader, port: u16) -> ComputerView { reader.pair(&format!("127.0.0.1:{port}"), PASSWORD, "Pixel 6".into(), &Unsealed).await.unwrap() }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pairing_answer_that_is_not_fit_to_keep_is_refused() {
-        let (port, fingerprint) = fake::serve(|_| (200, r#"{"key":"k\r\nx-evil: 1","computerId":"../../escape","computerName":""}"#.into())).await;
+        let (port, _) = fake::serve(|_| (200, r#"{"key":"k\r\nx-evil: 1","computerId":"../../escape","computerName":""}"#.into())).await;
         let (reader, directory) = reader("bad-reply");
-        assert_eq!(reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap_err(), "IO_ERROR");
+        assert_eq!(reader.pair(&format!("127.0.0.1:{port}"), PASSWORD, "Pixel 6".into(), &Unsealed).await.unwrap_err(), "IO_ERROR");
         assert!(reader.computers().is_empty());
         let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn pairs_keeps_the_key_sealed_and_reads_until_removed() {
+    async fn pairs_by_password_pins_the_certificate_keeps_the_key_sealed_and_reads_until_removed() {
         let removed = Arc::new(AtomicBool::new(false));
         let (port, fingerprint) = mac(removed.clone()).await;
         let (reader, directory) = reader("pair");
-        // The first address is not this network's; the second answers.
-        let view = reader.pair(&pairing(port, &fingerprint, &["192.0.2.1", "127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        let view = paired(&reader, port).await;
         assert_eq!(view, ComputerView { id: MAC.into(), name: "书房的 Mac".into(), address: Some(format!("127.0.0.1:{port}")) });
         let stored = std::fs::read_to_string(store::record_path(&directory)).unwrap();
         assert!(stored.contains("plain:secret-key"), "the test sealer marks what it sealed");
-        assert!(!stored.contains("\"secret-key\""));
+        assert!(!stored.contains("\"secret-key\"") && !stored.contains(PASSWORD));
+        assert!(stored.contains(&fingerprint), "the certificate the Mac presented is pinned");
 
-        let listed = reader.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "" }), &Unsealed).await.unwrap();
+        let listed = reader.request(nothing_found(), MAC, "list", &serde_json::json!({ "root": "r", "path": "" }), None, &Unsealed).await.unwrap();
         assert_eq!(listed["echo"]["root"], "r");
-        assert_eq!(reader.request(nothing_found(), MAC, "pair", &serde_json::json!({}), &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
+        assert_eq!(reader.request(nothing_found(), MAC, "pair", &serde_json::json!({}), None, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
 
         // A new start of the app has only the file: it finds the Mac at its last address with the sealed key.
         let again = Reader::open(directory.clone());
         assert_eq!(again.computers(), vec![view]);
-        assert!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.is_ok());
+        assert!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), None, &Unsealed).await.is_ok());
+
+        // Another certificate at the same place is not this Mac.
+        let pinned_elsewhere = Reader::open(directory.clone());
+        pinned_elsewhere.update(|record| { record.get_mut(MAC)?.fingerprint = "0".repeat(64); Ok(()) }).unwrap();
+        assert_eq!(pinned_elsewhere.request(nothing_found(), MAC, "info", &serde_json::json!({}), None, &Unsealed).await.unwrap_err(), client::CERTIFICATE_MISMATCH);
+        paired(&pinned_elsewhere, port).await;
 
         removed.store(true, Ordering::SeqCst);
-        assert_eq!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.unwrap_err(), "UNAUTHORIZED");
+        assert_eq!(again.request(nothing_found(), MAC, "info", &serde_json::json!({}), None, &Unsealed).await.unwrap_err(), "UNAUTHORIZED");
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_wrong_code_or_certificate_does_not_pair() {
-        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+    async fn a_wrong_password_or_address_does_not_pair() {
+        let (port, _) = mac(Arc::new(AtomicBool::new(false))).await;
         let (reader, directory) = reader("refuse");
-        assert_eq!(reader.pair(&pairing(port, &"0".repeat(64), &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap_err(), client::CERTIFICATE_MISMATCH);
-        assert_eq!(reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "其他手机".into(), &Unsealed).await.unwrap_err(), "PAIRING_DENIED");
-        assert_eq!(reader.pair("mino-reader:{}", "Pixel 6".into(), &Unsealed).await.unwrap_err(), "INVALID_PAIRING");
+        assert_eq!(reader.pair(&format!("127.0.0.1:{port}"), "wrong password", "Pixel 6".into(), &Unsealed).await.unwrap_err(), "WRONG_PASSWORD");
+        assert_eq!(reader.pair(&format!("127.0.0.1:{port}"), "123", "Pixel 6".into(), &Unsealed).await.unwrap_err(), "WRONG_PASSWORD", "too short to be any password");
+        assert_eq!(reader.pair("mac.local", PASSWORD, "Pixel 6".into(), &Unsealed).await.unwrap_err(), "INVALID_ADDRESS");
+        let closed = { let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); listener.local_addr().unwrap().port() };
+        assert_eq!(reader.pair(&format!("127.0.0.1:{closed}"), PASSWORD, "Pixel 6".into(), &Unsealed).await.unwrap_err(), UNREACHABLE);
         assert!(reader.computers().is_empty());
         let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn macs_nearby_are_listed_once_each_and_marked_when_paired() {
+        let (port, _) = mac(Arc::new(AtomicBool::new(false))).await;
+        let (reader, directory) = reader("nearby");
+        paired(&reader, port).await;
+        let found: Finder = Arc::new(|| vec![
+            (MAC.into(), "书房的 Mac".into(), "fd00::1".into(), 47615), (MAC.into(), "书房的 Mac".into(), "192.168.1.8".into(), 47615),
+            ("another-mac-0000000000".into(), "客厅\u{7}的 Mac".into(), "192.168.1.9".into(), 50000), ("bad id".into(), "x".into(), "192.168.1.10".into(), 1),
+        ]);
+        assert_eq!(reader.nearby(found).await, vec![
+            Nearby { id: MAC.into(), name: "书房的 Mac".into(), address: "192.168.1.8:47615".into(), paired: true },
+            Nearby { id: "another-mac-0000000000".into(), name: "客厅的 Mac".into(), address: "192.168.1.9:50000".into(), paired: false },
+        ]);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_mac_that_moved_is_found_by_bonjour_or_a_typed_address() {
-        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+        let (port, _) = mac(Arc::new(AtomicBool::new(false))).await;
         let (reader, directory) = reader("moved");
-        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        paired(&reader, port).await;
         // The Mac is no longer where it was paired; nothing else is known.
         reader.update(|record| { let mac = record.get_mut(MAC)?; mac.addresses = vec!["192.0.2.1".into()]; mac.last_address = None; Ok(()) }).unwrap();
         let fresh = Reader::open(directory.clone());
-        assert_eq!(fresh.request(nothing_found(), MAC, "info", &serde_json::json!({}), &Unsealed).await.unwrap_err(), UNREACHABLE);
+        assert_eq!(fresh.request(nothing_found(), MAC, "info", &serde_json::json!({}), None, &Unsealed).await.unwrap_err(), UNREACHABLE);
         // Bonjour finds it, but only under its own id.
-        let elsewhere: Finder = Arc::new(move || vec![("another-mac-00000000000".into(), "127.0.0.1".into(), 1), (MAC.into(), "127.0.0.1".into(), port)]);
-        assert!(fresh.request(elsewhere, MAC, "info", &serde_json::json!({}), &Unsealed).await.is_ok());
+        let elsewhere: Finder = Arc::new(move || vec![("another-mac-00000000000".into(), "x".into(), "127.0.0.1".into(), 1), (MAC.into(), "书房的 Mac".into(), "127.0.0.1".into(), port)]);
+        assert!(fresh.request(elsewhere, MAC, "info", &serde_json::json!({}), None, &Unsealed).await.is_ok());
         assert_eq!(fresh.computers()[0].address, Some(format!("127.0.0.1:{port}")));
 
         let typed = Reader::open(directory.clone());
@@ -475,13 +554,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn bytes_come_only_from_byte_operations_and_assets_are_cached() {
         let removed = Arc::new(AtomicBool::new(false));
-        let (port, fingerprint) = mac(removed.clone()).await;
+        let (port, _) = mac(removed.clone()).await;
         let (reader, directory) = reader("bytes");
-        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        paired(&reader, port).await;
         let image = serde_json::json!({ "root": "r", "path": "assets/a.png" });
         assert_eq!(reader.bytes(nothing_found(), MAC, "image", &image, &Unsealed).await.unwrap(), b"PNGBYTES");
         assert_eq!(reader.bytes(nothing_found(), MAC, "list", &image, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
-        assert_eq!(reader.request(nothing_found(), MAC, "image", &image, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
+        assert_eq!(reader.request(nothing_found(), MAC, "image", &image, None, &Unsealed).await.unwrap_err(), "INVALID_REQUEST");
 
         let cache = directory.join("cache");
         for path in ["/assets/../a.woff2", "/assets/.a.woff2", "/pdfjs/cmaps/x.bcmap", "/assets/a.js", "/index.html"] {
@@ -497,26 +576,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn documents_and_images_read_once_stay_readable_while_the_mac_is_away() {
-        let (port, fingerprint) = mac(Arc::new(AtomicBool::new(false))).await;
+    async fn documents_and_images_read_once_stay_readable_while_the_mac_is_away_and_can_be_deleted() {
+        let (port, _) = mac(Arc::new(AtomicBool::new(false))).await;
         let (reader, directory) = reader("offline");
-        reader.pair(&pairing(port, &fingerprint, &["127.0.0.1"]), "Pixel 6".into(), &Unsealed).await.unwrap();
+        paired(&reader, port).await;
         assert!(reader.offline_document(MAC, "r", "笔记/a.md").is_none());
-        let document = reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), &Unsealed).await.unwrap();
-        assert_eq!(reader.image(nothing_found(), MAC, "r", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
+        let label = Label { computer: "书房的 Mac".into(), root_name: "资料".into() };
+        let document = reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), Some(label), &Unsealed).await.unwrap();
+        assert_eq!(reader.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
+        reader.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "b.md" }), None, &Unsealed).await.unwrap();
+        let listed = reader.offline_list();
+        assert_eq!(listed.len(), 2);
+        let a = listed.iter().find(|listed| listed.meta.path == "笔记/a.md").unwrap();
+        assert_eq!((a.meta.computer.as_str(), a.meta.root_name.as_str()), ("书房的 Mac", "资料"));
+        let b = listed.iter().find(|listed| listed.meta.path == "b.md").unwrap();
+        assert_eq!(b.meta.computer, "书房的 Mac", "without a label the Mac's name comes from the pairing");
 
         // The Mac is gone: a new start of the app finds it nowhere, and reads the copies.
         reader.update(|record| { let mac = record.get_mut(MAC)?; mac.addresses = vec!["192.0.2.1".into()]; mac.last_address = None; Ok(()) }).unwrap();
         let away = Reader::open(directory.clone());
-        assert_eq!(away.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), &Unsealed).await.unwrap_err(), UNREACHABLE);
+        assert_eq!(away.request(nothing_found(), MAC, "file", &serde_json::json!({ "root": "r", "path": "笔记/a.md" }), None, &Unsealed).await.unwrap_err(), UNREACHABLE);
         let copy = away.offline_document(MAC, "r", "笔记/a.md").unwrap();
         assert_eq!(copy.document, document);
         assert!(copy.saved > 0);
-        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
-        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/b.png", &Unsealed).await.unwrap_err(), UNREACHABLE, "an image never read has no copy");
+        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/a.png", &Unsealed).await.unwrap(), b"PNGBYTES");
+        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/b.png", &Unsealed).await.unwrap_err(), UNREACHABLE, "an image never read has no copy");
 
-        away.forget(MAC).unwrap();
+        away.offline_delete(vec![Place { id: MAC.into(), root: "r".into(), path: "笔记/a.md".into() }]);
         assert!(away.offline_document(MAC, "r", "笔记/a.md").is_none());
+        assert_eq!(away.image(nothing_found(), MAC, "r", "笔记/a.md", "笔记/a.png", &Unsealed).await.unwrap_err(), UNREACHABLE, "its images went with it");
+        assert_eq!(away.offline_list().len(), 1);
+        away.offline_clear();
+        assert!(away.offline_list().is_empty());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

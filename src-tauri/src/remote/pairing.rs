@@ -1,46 +1,61 @@
-//! Pairing (T141): a one-time code shown on the Mac, the user's yes in a native dialog, then a long-lived key
-//! for the phone. The Mac keeps only the SHA-256 of each key.
+//! Pairing (T141, changed by T148): the phone sends the password the user set on the Mac and gets a long-lived key.
+//! The Mac keeps only a PBKDF2 hash of the password and the SHA-256 of each key; nobody has to be at the Mac. Wrong
+//! passwords are counted, and after too many the Mac stops trying them for a while.
 
 use super::shares::RemoteRecord;
-use mino_remote_protocol::{CODE_ALPHABET, CODE_LENGTH};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{num::NonZeroU32, time::{Duration, Instant}};
 
-/// How long a pairing code shown on the Mac stays valid, and how long the Mac waits for the user's answer.
-pub const CODE_LIFETIME: Duration = Duration::from_secs(120);
-/// Wrong codes after which the code shown is withdrawn.
-pub const MAX_FAILURES: u8 = 5;
 /// The most phones that may be paired at once.
 pub const MAX_DEVICES: usize = 16;
+/// Wrong passwords within `LOCKOUT` after which every attempt is refused until `LOCKOUT` has passed since the first.
+pub const MAX_FAILURES: u32 = 10;
+pub const LOCKOUT: Duration = Duration::from_secs(10 * 60);
+/// PBKDF2-HMAC-SHA256 rounds: about a tenth of a second on the Mac, once per pairing.
+const ROUNDS: u32 = 100_000;
 
 /// A paired phone. `id` is the phone's own id; `key_hash` the SHA-256 of the key it was given.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device { pub id: String, pub name: String, pub key_hash: String, pub paired_at: u64, #[serde(default)] pub last_seen: u64 }
 
-/// The code the Mac shows now, while it may be used.
-pub struct PairingWindow { pub code: String, opened: Instant, failures: u8 }
+/// The password as the record keeps it: a random salt and the PBKDF2 hash, both hex.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Password { pub salt: String, pub hash: String }
 
-impl PairingWindow {
-    pub fn open(now: Instant) -> Self {
-        let code = (0..CODE_LENGTH).map(|_| CODE_ALPHABET[unsafe { libc::arc4random_uniform(CODE_ALPHABET.len() as u32) } as usize] as char).collect();
-        Self { code, opened: now, failures: 0 }
-    }
-    pub fn expired(&self, now: Instant) -> bool { now.duration_since(self.opened) >= CODE_LIFETIME }
+fn derive(salt: &[u8], password: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(ROUNDS).unwrap_or(NonZeroU32::MIN), salt, password.as_bytes(), &mut out);
+    out
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Attempt { Accepted, Wrong, Closed }
+impl Password {
+    /// `None` for a password the protocol does not accept.
+    pub fn new(password: &str) -> Option<Self> {
+        if !mino_remote_protocol::valid_password(password) { return None; }
+        let salt = super::random_hex(16);
+        Some(Self { hash: crate::fs::hex(&derive(salt.as_bytes(), password)), salt })
+    }
 
-/// Tries a code against the window that is open. A right code closes the window, so it is used once; an expired
-/// window, or one that has seen `MAX_FAILURES` wrong codes, is closed too.
-pub fn attempt(window: &mut Option<PairingWindow>, code: &str, now: Instant) -> Attempt {
-    let Some(open) = window.as_mut() else { return Attempt::Closed };
-    if open.expired(now) { *window = None; return Attempt::Closed; }
-    if same(code.as_bytes(), open.code.as_bytes()) { *window = None; return Attempt::Accepted; }
-    open.failures += 1;
-    if open.failures >= MAX_FAILURES { *window = None; }
-    Attempt::Wrong
+    pub fn matches(&self, password: &str) -> bool {
+        let Some(expected) = mino_remote_protocol::from_hex(&self.hash) else { return false };
+        ring::pbkdf2::verify(ring::pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(ROUNDS).unwrap_or(NonZeroU32::MIN), self.salt.as_bytes(), password.as_bytes(), &expected).is_ok()
+    }
+}
+
+/// Wrong passwords seen lately, from any phone.
+#[derive(Default)]
+pub struct Failures { first: Option<Instant>, count: u32 }
+
+impl Failures {
+    /// Whether attempts are refused now.
+    pub fn locked(&mut self, now: Instant) -> bool {
+        if self.first.is_some_and(|first| now.duration_since(first) >= LOCKOUT) { *self = Self::default(); }
+        self.count >= MAX_FAILURES
+    }
+    pub fn failed(&mut self, now: Instant) { self.first.get_or_insert(now); self.count += 1; }
+    pub fn clear(&mut self) { *self = Self::default(); }
 }
 
 /// Compares in time that does not depend on where the first difference is.
@@ -77,25 +92,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_code_is_used_once_and_withdrawn_after_wrong_tries_or_time() {
+    fn a_password_is_kept_as_a_salted_hash() {
+        let password = Password::new("书房 1234").unwrap();
+        assert!(password.matches("书房 1234"));
+        assert!(!password.matches("书房 1235") && !password.matches(""));
+        assert!(!password.hash.contains("1234") && password.hash.len() == 64);
+        assert_ne!(Password::new("书房 1234").unwrap().hash, password.hash, "each password gets its own salt");
+        assert!(Password::new("123").is_none() && Password::new("a\nbcd").is_none());
+    }
+
+    #[test]
+    fn too_many_wrong_passwords_lock_pairing_for_a_while() {
         let now = Instant::now();
-        let mut window = Some(PairingWindow::open(now));
-        let code = window.as_ref().unwrap().code.clone();
-        assert!(mino_remote_protocol::valid_code(&code));
-        assert_eq!(attempt(&mut window, &code, now), Attempt::Accepted);
-        assert_eq!(attempt(&mut window, &code, now), Attempt::Closed);
-
-        let mut window = Some(PairingWindow::open(now));
-        for _ in 0..MAX_FAILURES - 1 { assert_eq!(attempt(&mut window, "WRONGWRONG", now), Attempt::Wrong); }
-        let code = window.as_ref().unwrap().code.clone();
-        assert_eq!(attempt(&mut window, "WRONGWRONG", now), Attempt::Wrong);
-        assert_eq!(attempt(&mut window, &code, now), Attempt::Closed);
-
-        let mut window = Some(PairingWindow::open(now));
-        let code = window.as_ref().unwrap().code.clone();
-        assert_eq!(attempt(&mut window, &code, now + CODE_LIFETIME), Attempt::Closed);
-        assert!(window.is_none());
-        assert_ne!(PairingWindow::open(now).code, PairingWindow::open(now).code);
+        let mut failures = Failures::default();
+        for _ in 0..MAX_FAILURES { assert!(!failures.locked(now)); failures.failed(now); }
+        assert!(failures.locked(now + Duration::from_secs(1)));
+        assert!(!failures.locked(now + LOCKOUT));
+        failures.failed(now);
+        failures.clear();
+        assert!(!failures.locked(now));
     }
 
     #[test]

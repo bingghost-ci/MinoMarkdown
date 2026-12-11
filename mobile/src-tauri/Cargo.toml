@@ -27,9 +27,8 @@ hyper = { version = "=1.12.0", default-features = false, features = ["client", "
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 http-body-util = "=0.1.5"
 
-# Android only: the official QR code scanner, and this app's own Android code (mobile/native).
+# Android only: this app's own Android code (mobile/native).
 [target.'cfg(target_os = "android")'.dependencies]
-tauri-plugin-barcode-scanner = "=2.5.3"
 mino-reader-device = { path = "../native" }
 
 [dev-dependencies]
