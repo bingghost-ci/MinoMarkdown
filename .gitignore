@@ -18,3 +18,8 @@ Symbols/
 
 # Local hand-off material (acceptance screenshots, test shares); never committed.
 /tmp/
+
+# Mino Reader's voice (T149): built and fetched by mobile/prepare-speech.sh, never committed.
+/mobile/native/.speech-build/
+/mobile/native/android/src/main/jniLibs/
+/mobile/native/android/src/main/assets/speech/

@@ -3,7 +3,8 @@
 //!   lock is held;
 //! - `seal` and `unseal`: a phone's key encrypted with an AES key that never leaves the Android Keystore, so the
 //!   file in the app's storage is of no use elsewhere;
-//! - `device_name`: what the phone is called, for the Mac's pairing dialog.
+//! - `device_name`: what the phone is called, for the Mac's pairing dialog;
+//! - `speech`: reading aloud with the phone's text-to-speech engine (T149, `android/.../Speech.kt`).
 //!
 //! On other platforms (the Rust tests run on the Mac) there is nothing here, and the app does without.
 
@@ -42,6 +43,13 @@ mod android {
         }
         pub fn unseal(&self, sealed: &str) -> Result<String, String> {
             self.0.run_mobile_plugin::<DataReply>("unseal", Data { data: sealed }).map(|reply| reply.data).map_err(|_| "KEYSTORE_FAILED".into())
+        }
+        /// Passes a reading-aloud request on as it is; the answer is where the reading is.
+        pub fn speech(&self, args: serde_json::Value) -> Result<serde_json::Value, String> {
+            self.0.run_mobile_plugin::<serde_json::Value>("speech", args).map_err(|error| match error {
+                tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected) if rejected.message.as_deref() == Some("SPEECH_UNAVAILABLE") => "SPEECH_UNAVAILABLE".into(),
+                _ => "SPEECH_FAILED".into(),
+            })
         }
         pub fn device_name(&self) -> Option<String> {
             self.0.run_mobile_plugin::<DataReply>("deviceName", ()).ok().map(|reply| reply.data)

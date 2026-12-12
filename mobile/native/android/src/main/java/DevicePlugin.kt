@@ -1,10 +1,12 @@
-// Mino Reader's Android code (T144): finding Macs on the Wi-Fi and sealing keys with the Android Keystore.
+// Mino Reader's Android code (T144, T149): finding Macs on the Wi-Fi, sealing keys with the Android Keystore, and
+// reading aloud with the phone's text-to-speech (`Speech.kt`).
 // Called from the app's Rust (`mobile/native/src/lib.rs`), never from the page.
 
 package app.mino.reader.device
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -39,10 +41,37 @@ class DataArgs {
     lateinit var data: String
 }
 
+@InvokeArg
+class SentenceArg {
+    var text: String = ""
+    var pause: Int = 0
+    var slow: Boolean = false
+}
+
+/** What `speech` is asked to do; each action reads the fields it needs. */
+@InvokeArg
+class SpeechArgs {
+    var action: String = "state"
+    var sentences: List<SentenceArg>? = null
+    var index: Int = 0
+    var title: String = ""
+    var lang: String = "zh"
+    var voice: String? = null
+    var rate: Float = 1.0f
+    var pitch: Float = 1.0f
+    var text: String = ""
+    var minutes: Int = 0
+}
+
 private const val KEY_ALIAS = "mino-reader-pairing-keys"
 private const val IV_BYTES = 12
 private const val TAG_BITS = 128
 private const val MAX_SECONDS = 10
+/** The engine refuses text longer than about 4000 characters; a sentence the page cut is far shorter. */
+private const val MAX_SENTENCE = 3000
+/** The longest sleep timer the page offers is 90 minutes; this only bounds what it may ask. */
+private const val MAX_SLEEP_MINUTES = 24 * 60
+private const val NOTIFICATION_REQUEST = 4716
 
 @TauriPlugin
 class DevicePlugin(private val activity: Activity) : Plugin(activity) {
@@ -153,6 +182,59 @@ class DevicePlugin(private val activity: Activity) : Plugin(activity) {
         } catch (error: Exception) {
             invoke.reject("KEYSTORE_FAILED")
         }
+    }
+
+    /**
+     * Reading aloud (T149): `voices`, `start`, `pause`, `resume`, `seek`, `configure`, `preview`, `stop`, and `state`,
+     * which every answer is: where the reading is, so the page can follow it.
+     */
+    @Command
+    fun speech(invoke: Invoke) {
+        val args = try { invoke.parseArgs(SpeechArgs::class.java) } catch (error: Exception) { invoke.reject("SPEECH_FAILED"); return }
+        Speech.attach(activity)
+        Speech.whenReady {
+            if (!Speech.available() && !OwnVoice.available(activity)) { invoke.reject("SPEECH_UNAVAILABLE"); return@whenReady }
+            val rate = args.rate.coerceIn(0.5f, 3.0f)
+            val pitch = args.pitch.coerceIn(0.5f, 2.0f)
+            val reply = JSObject()
+            when (args.action) {
+                "voices" -> {
+                    val list = JSArray()
+                    // Mino's own voice first: it reads Chinese (and English words in it) far less mechanically.
+                    if (OwnVoice.available(activity)) list.put(JSObject().apply { put("name", OwnVoice.NAME); put("lang", "zh-CN"); put("quality", 1000) })
+                    Speech.voices().forEach { voice ->
+                        list.put(JSObject().apply { put("name", voice.name); put("lang", voice.locale.toLanguageTag()); put("quality", voice.quality) })
+                    }
+                    reply.put("voices", list)
+                }
+                "start" -> {
+                    askForNotifications()
+                    val sentences = args.sentences.orEmpty().filter { it.text.isNotBlank() }.map { Spoken(it.text.take(MAX_SENTENCE), it.pause.coerceIn(0, 3000), it.slow) }
+                    Speech.start(sentences, args.index, args.title.take(200), if (args.lang == "en") "en" else "zh", args.voice, rate, pitch)
+                }
+                "pause" -> Speech.pause()
+                "resume" -> Speech.resume()
+                "seek" -> Speech.seek(args.index)
+                "configure" -> Speech.configure(args.voice, rate, pitch)
+                "preview" -> Speech.preview(args.text.take(MAX_SENTENCE), args.voice, if (args.lang == "en") "en" else "zh", rate, pitch)
+                "stop" -> Speech.stop()
+                "sleep" -> Speech.sleep(args.minutes.coerceIn(0, MAX_SLEEP_MINUTES))
+                "state" -> {}
+                else -> { invoke.reject("SPEECH_FAILED"); return@whenReady }
+            }
+            reply.put("status", Speech.status.name.lowercase())
+            reply.put("seq", Speech.seq)
+            reply.put("index", Speech.current)
+            reply.put("sleepLeft", Speech.sleepLeft())
+            invoke.resolve(reply)
+        }
+    }
+
+    /** Android 13 and later ask before an app shows notifications; reading goes on either way, only the controls hide. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        activity.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
     }
 
     /** The name the user gave the phone, or its model. */

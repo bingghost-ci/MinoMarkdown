@@ -9,11 +9,14 @@ import { attachFonts, renderDocumentPage, type PageTarget } from './page'
 import type { ReadingPage } from '../../src/app/readingPage'
 import { putPage, showFrame } from './frame'
 import { readingPosition, savePosition } from './memory'
+import { BAR_BOTTOM } from './speech'
 
 /** A heading of the page or an entry of a PDF's outline, for the contents list; `passed` says the reader is past it. */
 export type Heading = { level: number; text: string; go: () => void; passed?: () => boolean }
 /** How far down the page the reader is (0 to 1), and which way they last scrolled. */
 export type Progress = { fraction: number; direction: 'up' | 'down' | null }
+/** A page put in the reading frame, ready to read: a new object each time, though the frame's document stays the same. */
+export type ShownPage = { document: Document }
 
 /** `positionKey` names the file for the place the reader left it (T146). */
 type Props = {
@@ -21,6 +24,8 @@ type Props = {
   onHeadings: (headings: Heading[]) => void; onProgress?: (progress: Progress) => void; onTap?: () => void
   /** The viewer opened or closed: the bars stay out of its way. */
   onZoom?: (open: boolean) => void
+  /** A page is in the frame with its fonts (null when none is): reading aloud reads it (T149). */
+  onPage?: (page: ShownPage | null) => void
 }
 /** How long the page must be still before where the reader is gets written down. */
 const POSITION_SAVE_MS = 600
@@ -30,8 +35,6 @@ const SCROLL_SLACK = 12
 const SETTLE_MS = 1000
 /** The longest a page waits for its fonts before it is shown in a fallback. */
 const FONT_WAIT_MS = 2500
-/** How far down the top bar reaches over the page: a heading is passed once it reaches the bar's lower edge. */
-const BAR_BOTTOM = 72
 
 /**
  * Added to the page in its frame (T148): room above and below the text for the bars that slide over it, and the
@@ -58,7 +61,7 @@ export default function Reading(props: Props) {
  * (nothing may load), the frame runs no script of its own, and this page only reads its headings and follows its
  * links within it.
  */
-function PageReading({ api, target, positionKey, settings, style, onHeadings, onProgress, onTap, onZoom }: Props) {
+function PageReading({ api, target, positionKey, settings, style, onHeadings, onProgress, onTap, onZoom, onPage }: Props) {
   // The page is hidden until its fonts are in, so it is not seen in a fallback font and then moving.
   const [shown, setShown] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
@@ -79,7 +82,7 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
   // The shared frame is over this screen while it is open (blank until a page is in), and hidden after.
   useEffect(() => {
     showFrame({ hidden: false, visible: false })
-    return () => { listening.current?.abort(); showFrame({ hidden: true, visible: false }) }
+    return () => { listening.current?.abort(); showFrame({ hidden: true, visible: false }); onPage?.(null) }
   }, [])
   // The back gesture closes the viewer first: opening it added an entry to the page's history.
   useEffect(() => {
@@ -113,6 +116,7 @@ function PageReading({ api, target, positionKey, settings, style, onHeadings, on
       if (controller.signal.aborted) return
       ready(document, controller.signal)
       showFrame({ hidden: false, visible: true })
+      onPage?.({ document })
       setShown(true)
     })
   }

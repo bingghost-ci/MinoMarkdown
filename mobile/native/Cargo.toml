@@ -1,7 +1,7 @@
 [package]
 name = "mino-reader-device"
 version = "1.1.0"
-description = "Mino Reader's Android code: finds Macs with NsdManager and seals keys with the Android Keystore (T144)"
+description = "Mino Reader's Android code: finds Macs with NsdManager seals keys with the Android Keystore (T144) and reads aloud with the phone's text-to-speech (T149)"
 authors = ["MinoMarkdown contributors"]
 license = "MIT"
 edition = "2021"
@@ -10,6 +10,7 @@ links = "mino-reader-device"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "=2.12.4", default-features = false }
 
 [build-dependencies]

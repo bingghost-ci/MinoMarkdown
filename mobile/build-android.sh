@@ -27,6 +27,9 @@ export ANDROID_HOME NDK_HOME JAVA_HOME
 rustup target list --installed | grep -qx aarch64-linux-android || die 'Run: rustup target add aarch64-linux-android'
 [ -x ../node_modules/.bin/tauri ] || die 'Run npm ci in the repository first.'
 
+# Mino's own voice for reading aloud (T149): built and fetched once, then kept.
+NDK_HOME=$NDK_HOME ANDROID_HOME=$ANDROID_HOME ./prepare-speech.sh
+
 version=$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' src-tauri/tauri.conf.json)
 mkdir -p dist-apk
 if [ -n "${MINO_ANDROID_SIGNING_DIR:-}" ]; then

@@ -12,7 +12,9 @@ import { Appearance } from './Appearance'
 import { Home } from './Home'
 import { OfflineView } from './Offline'
 import { usePrefetch } from './prefetch'
-import type { Heading, Progress } from './Reading'
+import type { Heading, Progress, ShownPage } from './Reading'
+import { ListenButton, ListeningBar, ListeningSheet, SleepSheet, useListening } from './Listening'
+import { BAR_BOTTOM, tauriSpeechApi } from './speech'
 
 // The renderers (Markdown, code, PDF, diagrams) load with the first file opened.
 const Reading = lazy(() => import('./Reading'))
@@ -136,13 +138,14 @@ function branchItems(reader: Reader, path: string, depth: number, askTrash: AskT
 
 /**
  * A file in the reading settings (T145, T148): the computer's, with the phone's own changes from the “阿” panel.
- * The page takes the whole screen; the bars slide away while reading down and come back on the way up, at the end,
- * or with a tap, and the bottom one carries the progress and the files before and after this one.
+ * The page takes the whole screen; the bars slide away once the reader scrolls and come back only with a tap, at the
+ * top or at the end (scrolling back up leaves them away: they would cover the lines being read), and the bottom one carries the progress and the files before and after this one.
  */
 function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: Reader; screen: Extract<Screen, { kind: 'file' }>; phoneLook: ReturnType<typeof usePhoneLook> }) {
   const { opened } = reader
   const [headings, setHeadings] = useState<Heading[]>([])
-  const [panel, setPanel] = useState<'contents' | 'look' | null>(null)
+  const [panel, setPanel] = useState<'contents' | 'look' | 'listening' | 'sleep' | null>(null)
+  const [shownPage, setShownPage] = useState<ShownPage | null>(null)
   const [chrome, setChrome] = useState(true)
   const [zooming, setZooming] = useState(false)
   const [progress, setProgress] = useState<Progress | null>(null)
@@ -154,6 +157,9 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
   const target = useMemo(() => document && { id: screen.id, root: screen.root.id, path: screen.path, name: nameOf(screen.path), document }, [document])
   const { previous, next } = reader.siblings()
   const pdf = document?.kind === 'pdf'
+  const listening = useListening(tauriSpeechApi, shownPage, nameOf(screen.path), placeKey(screen.id, screen.root.id, screen.path), BAR_BOTTOM)
+  // Source files are not read aloud: code makes no sense spoken.
+  const speakable = tauriSpeechApi !== null && !pdf && document?.kind !== 'code'
   useEffect(() => { setChrome(true); setProgress(null) }, [screen.path])
   // A sheet adds an entry to the page's history at the same depth, so the back gesture closes it before the file.
   const sheetOpen = panel !== null
@@ -167,13 +173,14 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
   const closePanel = () => window.history.back()
   const onProgress = (value: Progress) => {
     setProgress(value)
-    if (value.direction === 'down' && value.fraction > 0.02 && value.fraction < 0.98) setChrome(false)
-    if (value.direction === 'up' || value.fraction >= 0.98) setChrome(true)
+    if (value.direction !== null && value.fraction > 0.02 && value.fraction < 0.98) setChrome(false)
+    if (value.fraction >= 0.98 || (value.direction === 'up' && value.fraction <= 0)) setChrome(true)
   }
   const shown = !zooming && (chrome || panel !== null || pdf)
-  return <div className={`reading-screen${shown ? '' : ' is-immersed'}${zooming ? ' is-zooming' : ''}${pdf ? ' is-pdf' : ''}`} style={styleVariables(style) as CSSProperties}>
+  return <div className={`reading-screen${shown ? '' : ' is-immersed'}${zooming ? ' is-zooming' : ''}${pdf ? ' is-pdf' : ''}${listening.active ? ' is-listening' : ''}`} style={styleVariables(style) as CSSProperties}>
     <div className="reading-top">
       <Header reader={reader} title={nameOf(screen.path)}>
+        {speakable && <ListenButton listening={listening} disabled={shownPage === null} />}
         <button type="button" className="tool" aria-label={t('目录')} disabled={headings.length === 0} onClick={() => setPanel('contents')}><ListTree aria-hidden="true" /></button>
         <button type="button" className="tool look" aria-label={t('阅读设置')} onClick={() => setPanel('look')}>{t('阿')}</button>
         {reader.canDelete(screen.id) && <button type="button" className="tool" aria-label={t('在电脑上删除')} onClick={() => setTrashing(true)}><Trash aria-hidden="true" /></button>}
@@ -181,7 +188,7 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
       {opened?.changed && <button type="button" className="notice is-action" onClick={reader.retry}><RefreshCw aria-hidden="true" /><span>{t('文件已更新，点此刷新')}</span></button>}
     </div>
     {!target ? <p className="hint reading-message" role="status">{t('读取中…')}</p>
-      : <Suspense fallback={<p className="hint reading-message" role="status">{t('排版中…')}</p>}><Reading api={api} target={target} positionKey={placeKey(screen.id, screen.root.id, screen.path)} settings={settings} style={style} onHeadings={setHeadings} onProgress={onProgress} onTap={() => setChrome((current) => !current)} onZoom={setZooming} /></Suspense>}
+      : <Suspense fallback={<p className="hint reading-message" role="status">{t('排版中…')}</p>}><Reading api={api} target={target} positionKey={placeKey(screen.id, screen.root.id, screen.path)} settings={settings} style={style} onHeadings={setHeadings} onProgress={onProgress} onTap={() => setChrome((current) => !current)} onZoom={setZooming} onPage={setShownPage} /></Suspense>}
     {!pdf && <footer className="reading-foot">
       <button type="button" className="sibling" disabled={!previous} onClick={() => previous && reader.openSibling(previous)}><ChevronLeft aria-hidden="true" /><span>{previous ? nameOf(previous.path) : ''}</span></button>
       <span className="percent" aria-label={t('阅读进度')}>{progress ? `${Math.round(progress.fraction * 100)}%` : ''}</span>
@@ -189,6 +196,9 @@ function FileView({ api, reader, screen, phoneLook }: { api: ReaderApi; reader: 
     </footer>}
     {!pdf && progress && <div className="progress-line" style={{ '--progress': progress.fraction } as CSSProperties} aria-hidden="true" />}
     {panel === 'look' && <Appearance settings={settings} style={style} systemDark={phoneLook.systemDark} changed={Object.keys(phoneLook.look).length > 0} onChange={phoneLook.change} onClose={closePanel} />}
+    {speakable && !zooming && <ListeningBar listening={listening} onSettings={() => setPanel('listening')} onSleep={() => setPanel('sleep')} />}
+    {panel === 'listening' && <ListeningSheet listening={listening} onClose={closePanel} />}
+    {panel === 'sleep' && <SleepSheet listening={listening} onClose={closePanel} />}
     {panel === 'contents' && <Contents headings={headings} onClose={closePanel} />}
     {trashing && <TrashSheet name={nameOf(screen.path)} directory={false} onCancel={() => setTrashing(false)} onConfirm={() => void reader.trash(screen.id, screen.root, screen.path).then((done) => { setTrashing(false); if (done) reader.back() })} />}
   </div>
